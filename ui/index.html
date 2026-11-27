@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'">
+<title>Orbit</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app" class="app">
+  <aside class="side">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" width="34" height="34" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="20" cy="9" r="5"/><circle cx="10" cy="15" r="5"/><circle cx="30" cy="15" r="5"/><circle cx="10" cy="26" r="5"/><circle cx="30" cy="26" r="5"/><circle cx="20" cy="31" r="5"/><circle cx="20" cy="20" r="5"/></g></svg>
+      <span class="sep"></span><b>ORBIT</b>
+    </div>
+    <nav class="nav" id="nav">
+      <button data-view="bord"><small>01</small>Bord</button>
+      <button data-view="moi"><small>02</small>Mes tâches</button>
+      <button data-view="tableau"><small>03</small>Tableau</button>
+      <button data-view="planning"><small>04</small>Planning</button>
+      <button data-view="equipe"><small>05</small>Équipe</button>
+      <button data-view="activite"><small>06</small>Activité</button>
+    </nav>
+    <div class="side-foot">
+      <button class="me" id="meBtn" title="Changer de profil"></button>
+      <button class="ghost" id="settingsBtn">Réglages</button>
+      <div class="conn" id="conn"><i></i><span>Hors ligne</span></div>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <span class="mono" id="crumb">MISSION CONTROL</span>
+      <span class="mono" id="clock"></span>
+    </header>
+    <div id="view" class="view"></div>
+  </main>
+</div>
+
+<section id="connect" class="connect" hidden>
+  <div class="connect-card">
+    <p class="mono">ORBIT · CONNEXION</p>
+    <h1>Rejoindre<br>la mission</h1>
+    <form id="connectForm">
+      <label for="cUrl">Adresse du serveur</label>
+      <input id="cUrl" required placeholder="https://orbit.mondomaine.fr ou http://192.168.1.20:8787" autocomplete="url">
+      <label for="cCode">Code d'équipe</label>
+      <input id="cCode" type="password" placeholder="Donné par le chef de projet" autocomplete="off">
+      <p class="err" id="cErr"></p>
+      <button class="btn" type="submit">Se connecter</button>
+    </form>
+  </div>
+</section>
+
+<div class="ov" id="ov"><div class="dlg" role="dialog" aria-modal="true" id="dlg"></div></div>
+<div class="toast" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

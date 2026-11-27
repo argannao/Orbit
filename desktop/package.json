@@ -1,0 +1,57 @@
+{
+  "name": "orbit",
+  "productName": "Orbit",
+  "version": "1.0.0",
+  "description": "Gestion de projet d'équipe pour game jam",
+  "author": {
+    "name": "Argan",
+    "email": "argan@users.noreply.github.com"
+  },
+  "main": "main.js",
+  "scripts": {
+    "sync-ui": "node -e \"require('fs').cpSync('../ui','ui',{recursive:true})\"",
+    "start": "npm run sync-ui && electron .",
+    "dist:linux": "npm run sync-ui && electron-builder --linux",
+    "dist:win": "npm run sync-ui && electron-builder --win",
+    "dist:win-installer": "npm run sync-ui && electron-builder --win nsis -c.win.signAndEditExecutable=true"
+  },
+  "build": {
+    "appId": "fr.argan.orbit",
+    "productName": "Orbit",
+    "files": [
+      "main.js",
+      "ui/**",
+      "build/icon.png"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Development",
+      "icon": "build/icon.png",
+      "maintainer": "Argan"
+    },
+    "win": {
+      "target": [
+        "zip"
+      ],
+      "icon": "build/icon.png",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Orbit"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "homepage": "https://github.com/argannao/Orbit"
+}

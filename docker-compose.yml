@@ -1,0 +1,12 @@
+services:
+  orbit:
+    build: .
+    container_name: orbit
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    env_file: .env
+    volumes:
+      - orbit-data:/data
+volumes:
+  orbit-data:

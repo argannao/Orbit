@@ -36,7 +36,8 @@
       ],
       "category": "Development",
       "icon": "build/icon.png",
-      "maintainer": "Argan"
+      "maintainer": "Argan",
+      "syncDesktopName": true
     },
     "win": {
       "target": [
@@ -55,5 +56,6 @@
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0"
   },
-  "homepage": "https://github.com/argannao/Orbit"
+  "homepage": "https://github.com/argannao/Orbit",
+  "desktopName": "orbit.desktop"
 }

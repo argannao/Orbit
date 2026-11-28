@@ -1,19 +1,84 @@
+<p align="center"><img src="docs/images/banniere.png" alt="Orbit, gestion de projet d'équipe" width="100%"></p>
+
+<p align="center">
+  <a href="https://github.com/argannao/Orbit/releases/latest"><b>Télécharger Orbit</b></a> ·
+  <a href="#1-installer-le-serveur">Installer le serveur</a> ·
+  <a href="#2-créer-un-espace">Créer un espace</a> ·
+  <a href="#6-utilisation">Utilisation</a>
+</p>
+
 # Orbit
 
-Outil de gestion de projet d'équipe : qui fait quoi, dans quelle classe, où en est chaque tâche, et quels commits y sont liés. Pensé au départ pour les game jams, il sert aussi bien pour un projet de quelques jours que pour plusieurs mois.
+Orbit est né avant une game jam de neuf jours. L'équipe se parlait sur Discord, une partie ne touchait jamais à GitHub, et il fallait quand même savoir qui bossait sur quoi, et si on allait finir à temps.
 
-- **Appli de bureau** (Windows, Linux) : bord de mission, mes tâches, tableau kanban, planning par phases, charge de l'équipe, activité. Mise à jour automatique depuis les releases GitHub.
-- **Serveur** (Docker, sur ton mini PC) : héberge plusieurs **espaces**, un par projet ou par équipe, synchronisés en temps réel.
-- **Lien GitHub** : chaque push sur le repo d'un projet arrive dans son espace, et `#12` dans un message de commit relie ce commit à la tâche 12.
-- **Discord** (optionnel) : les tâches terminées et les push sont annoncés dans un salon.
+Il a grandi depuis. Aujourd'hui il sert aussi bien pour un week-end de jam que pour un projet de six mois. Chaque membre installe l'appli, rejoint l'espace de l'équipe avec un code, et tout le monde voit le même tableau en direct.
 
-Aucune IA n'est utilisée par l'outil : c'est un tableau de suivi, rien n'est généré.
+<p align="center"><img src="docs/images/bord.png" alt="Le bord de mission : jour en cours, temps restant, progression par phase et par classe" width="100%"></p>
+
+## Ce que fait Orbit
+
+### Chacun sait ce qu'il a à faire
+
+Chaque membre a une ou plusieurs **classes** (programmation, graphisme, son, game design, ou celles que vous inventez). L'écran *Mes tâches* montre ses tâches, celles qu'il peut prendre dans ses classes, et un bouton pour avancer d'une étape. Pas besoin de fouiller le tableau entier.
+
+<p align="center"><img src="docs/images/mes-taches.png" alt="Mes tâches : la classe du membre, ses tâches actives et les tâches libres" width="100%"></p>
+
+### Le planning tient sur un écran
+
+Le projet est découpé en phases. Les tâches s'affichent sur une frise avec la ligne « maintenant », par jour pour une jam, par semaine ou par tranche de 30 jours pour un projet long. Une tâche dont la date est passée se hachure en orange : impossible de la rater.
+
+<p align="center"><img src="docs/images/planning.png" alt="Planning par phases avec la ligne du jour" width="100%"></p>
+
+### On voit qui est débordé
+
+La grille *Équipe* croise les membres et les jours. On repère d'un coup d'œil celui qui a trois tâches sur la même journée, et celle qui n'a rien de prévu jeudi.
+
+<p align="center"><img src="docs/images/equipe.png" alt="Charge de l'équipe : grille membres par jours" width="100%"></p>
+
+### Les fichiers partent sur GitHub depuis la tâche
+
+Pensé pour ceux qui travaillent dans Blender, Aseprite ou un séquenceur plutôt que dans un terminal. On glisse son `.fbx`, sa texture ou son son dans la tâche, et Orbit crée le commit au nom de la personne, avec le numéro de la tâche. Pas de terminal, pas de Git à installer. Les gros fichiers passent par Git LFS.
+
+Dans l'autre sens, chaque push du repo revient dans Orbit. Écrire `#12` dans un message de commit le range dans la tâche 12, et `fix #12` la passe en « À vérifier ».
+
+<p align="center"><img src="docs/images/fichiers.png" alt="Section Fichiers d'une tâche : glisser-déposer, dossier du repo, envoi sur GitHub" width="100%"></p>
+
+### Un serveur, plusieurs projets
+
+Un même serveur héberge autant d'espaces que vous voulez. On en crée un depuis l'appli : nom, type de projet, début, durée ou deadline, lien GitHub. Orbit donne alors un code à partager avec l'équipe.
+
+<p align="center"><img src="docs/images/creer-espace.png" alt="Création d'un espace : serveur, nom, type, dates, lien GitHub" width="80%"></p>
+
+### Les mises à jour arrivent toutes seules
+
+L'appli surveille les releases de ce repo. Une nouvelle version se télécharge en arrière-plan, puis Orbit propose de redémarrer. La version installée est toujours écrite en bas à droite.
+
+<p align="center"><img src="docs/images/mise-a-jour.png" alt="Fenêtre de mise à jour avec la progression du téléchargement" width="45%"></p>
+
+## Comment ça marche
+
+<p align="center"><img src="docs/images/fonctionnement.png" alt="Schéma : appli sur chaque PC, serveur Orbit, GitHub et Discord" width="100%"></p>
+
+Le serveur est léger : chez nous il tourne sur une carte Arduino UNO Q, derrière un tunnel Cloudflare, à côté d'autres services. Un mini PC, un Raspberry Pi ou n'importe quelle machine Linux avec Docker fera l'affaire.
+
+Orbit n'utilise aucune IA et ne génère rien. Tout ce qu'il affiche vient de l'équipe ou de GitHub.
+
+## En bref
+
+| | |
+|---|---|
+| **Appli** | Windows et Linux, mise à jour automatique |
+| **Serveur** | Node.js dans Docker, un fichier JSON par espace |
+| **Synchro** | WebSocket, temps réel |
+| **GitHub** | webhook pour les push, envoi de fichiers par compte (Device Flow), Git LFS |
+| **Discord** | annonces optionnelles, réglables par espace |
 
 ```
 Orbit/
-├── server/      serveur Node.js (WebSocket + API + webhook GitHub), un fichier JSON par espace
+├── server/      serveur Node.js (WebSocket + API + webhook GitHub)
 ├── ui/          interface (HTML/CSS/JS, sans framework), utilisée par l'appli et le navigateur
-├── desktop/     coque Electron + configuration des installeurs
+├── desktop/     coque Electron, connexion GitHub, configuration des installeurs
+├── docs/images/ captures de cette page
 ├── Dockerfile, docker-compose.yml, .env.example
 └── .github/workflows/build-desktop.yml   construit les installeurs et les attache aux releases
 ```

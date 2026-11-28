@@ -453,8 +453,10 @@ function taskForm(t, preset = {}) {
     <div class="rowf"><input id="tClNew" placeholder="Ajouter une étape…" maxlength="160"><button type="button" class="ghost" id="tClAdd">Ajouter</button></div>
     <label for="tNotes">Notes</label><textarea id="tNotes" maxlength="4000">${esc(v.notes)}</textarea>
     ${commits.length ? `<label>Commits liés</label><ul class="commits">${commits.map(c => `<li>${safeUrl(c.url) ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.sha.slice(0, 7))}</a>` : esc(c.sha.slice(0, 7))}<span><b>${esc(c.author)}</b> · ${esc(c.msg.split('\n')[0])}</span></li>`).join('')}</ul>` : ''}
+    ${filesSection(t)}
     <div class="dlg-acts">${t ? '<button type="button" class="ghost danger" id="tDel">Supprimer</button>' : ''}<button type="button" class="ghost" data-close="1">Annuler</button><button class="btn">Enregistrer</button></div>
   </form>`, true);
+  bindFiles(t);
   const drawWho = () => {
     const c = $('tClass').value;
     const list = [...S.members].sort((a, b) => hasClass(b, c) - hasClass(a, c));
@@ -640,6 +642,168 @@ if (APP) {
   LS.set('lastVersion', APP.version);
 }
 drawVersion();
+
+// ---------- GitHub : compte de l'utilisateur et envoi de fichiers (appli de bureau) ----------
+const GH = APP && APP.github;
+let gh = { connected: false, configured: false }, ghListener = null;
+const GH_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 7.2v9.6M18 10.2c0 4-6 3-11 6.6"/></svg>';
+const MAX_PLAIN = 50 * 1024 * 1024;
+const fmtSize = b => b < 1024 ? b + ' o' : b < 1048576 ? (b / 1024).toFixed(0) + ' Ko' : (b / 1048576).toFixed(1).replace('.', ',') + ' Mo';
+const slug = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'fichiers';
+const globRe = g => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\/?/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replace(/\u0000/g, '.*') + '$');
+const isLfsPath = (path, pats) => (pats || []).some(p => (p.includes('/') ? globRe(p.replace(/^\//, '')).test(path) : globRe(p).test(path.split('/').pop())));
+
+async function ghRefresh() { if (!GH) return; const r = await GH.status(); if (r.ok) gh = r.data; drawGhBtn(); }
+function drawGhBtn() {
+  const b = $('ghBtn'); if (!GH) { b.hidden = true; return; }
+  b.hidden = false;
+  b.innerHTML = `${GH_ICON}<span>${gh.connected ? `<b>${esc(gh.login)}</b> <small>· GitHub</small>` : 'Connecter GitHub'}</span>`;
+}
+if (GH) GH.onEvent(d => {
+  if (d.state === 'connected') { gh = { connected: true, login: d.login, configured: true }; drawGhBtn(); toast(`GitHub connecté : ${d.login}`); }
+  if (ghListener) ghListener(d);
+});
+
+// Affiche la connexion par code dans un conteneur (dialogue de compte ou section Fichiers d'une tâche)
+async function ghLoginInto(el, onDone) {
+  if (!gh.configured) { el.innerHTML = '<p class="hint">La connexion GitHub n\'est pas encore configurée dans cette version d\'Orbit.</p>'; return; }
+  el.innerHTML = '<p class="waiting"><i></i>Demande d\'un code à GitHub…</p>';
+  const r = await GH.login();
+  if (!r.ok) { el.innerHTML = `<p class="gh-status err">${esc(r.error)}</p>`; return; }
+  const { userCode, url } = r.data;
+  el.innerHTML = `<p class="hint">GitHub s'est ouvert dans ton navigateur. Entre ce code puis valide l'accès :</p>
+    <div class="devcode"><code>${esc(userCode)}</code><button type="button" class="ghost sm" data-gh="copy">Copier</button></div>
+    <div class="rowf" style="justify-content:space-between"><p class="waiting"><i></i>En attente de validation sur GitHub…</p>
+    <span>${safeUrl(url) ? `<a class="ghost sm" href="${esc(url)}" target="_blank" rel="noopener">Rouvrir GitHub</a>` : ''} <button type="button" class="ghost sm" data-gh="cancel">Annuler</button></span></div>`;
+  el.onclick = e => { const b = e.target.closest('[data-gh]'); if (!b) return; if (b.dataset.gh === 'copy') copy(userCode); if (b.dataset.gh === 'cancel') { GH.cancel(); ghListener = null; onDone && onDone(false); } };
+  ghListener = d => {
+    if (d.state === 'connected') { ghListener = null; onDone && onDone(true); }
+    if (d.state === 'error') { ghListener = null; el.innerHTML = `<p class="gh-status err">${esc(d.message)}</p><button type="button" class="ghost sm" data-gh="retry">Réessayer</button>`; el.onclick = e => { if (e.target.closest('[data-gh=retry]')) ghLoginInto(el, onDone); }; }
+  };
+}
+
+async function ghDialog() {
+  await ghRefresh();
+  open(`<h2>Compte GitHub</h2><div id="ghBody"></div>`);
+  const body = $('ghBody');
+  if (!gh.connected) {
+    body.innerHTML = `<p class="hint">Connecte ton compte pour envoyer tes fichiers (modèles 3D, textures, sons…) directement dans le repo du projet, depuis les tâches. Les commits seront à ton nom.</p>
+      <div id="ghLogin" style="margin-top:12px"><button type="button" class="btn" id="ghGo">Se connecter à GitHub</button></div>
+      <div class="dlg-acts"><button type="button" class="ghost" data-close="1">Fermer</button></div>`;
+    $('ghGo').onclick = () => ghLoginInto($('ghLogin'), ok => { if (ok) ghDialog(); else ghDialog(); });
+    return;
+  }
+  const repo = S && P().repo;
+  body.innerHTML = `<p>Connecté en tant que <b>${esc(gh.login)}</b>.</p>
+    <label>Repo du projet</label><p class="hint" style="margin:0">${repo ? `<code>${esc(repo.replace('https://github.com/', ''))}</code>` : 'Aucun lien GitHub dans Réglages → Projet.'}</p>
+    <div id="ghLfs" class="gh-status"></div>
+    <div class="dlg-acts"><button type="button" class="ghost danger" id="ghOut">Se déconnecter</button><button type="button" class="ghost" data-close="1">Fermer</button></div>`;
+  $('ghOut').onclick = async () => { await GH.logout(); gh = { connected: false, configured: gh.configured }; drawGhBtn(); close(); toast('Compte GitHub déconnecté.'); };
+  if (repo) drawLfs($('ghLfs'), repo);
+}
+async function drawLfs(el, repo, after) {
+  el.className = 'gh-status'; el.textContent = 'Vérification de Git LFS…';
+  const r = await GH.lfsStatus(repo);
+  if (!r.ok) { el.className = 'gh-status err'; el.textContent = r.error; return; }
+  if (!r.data.canPush) { el.className = 'gh-status err'; el.textContent = `Ton compte n'a pas le droit d'écrire sur ce repo : demande à être ajouté comme collaborateur.`; }
+  else if (r.data.enabled) el.innerHTML = `Git LFS actif : les gros fichiers (${esc(r.data.patterns.slice(0, 6).join(', '))}${r.data.patterns.length > 6 ? '…' : ''}) passent par LFS.`;
+  else {
+    el.innerHTML = 'Git LFS n\'est pas activé : les fichiers de plus de 50 Mo seront refusés. <button type="button" class="ghost sm" id="lfsOn">Activer LFS</button>';
+    $('lfsOn').onclick = async ev => { ev.target.disabled = true; ev.target.textContent = 'Activation…'; const x = await GH.enableLfs(repo); if (!x.ok) { el.className = 'gh-status err'; el.textContent = x.error; return; } toast('Git LFS activé pour les fichiers 3D, images, sons et archives.'); drawLfs(el, repo, after); };
+  }
+  after && after(r.data);
+}
+
+// Fichiers liés à une tâche : ceux des commits qui la mentionnent
+function linkedFiles(t) {
+  const out = [];
+  for (const sha of (t && t.commits) || []) {
+    const c = S.commits.find(x => x.sha === sha); if (!c) continue;
+    for (const f of c.files || []) if (!out.find(o => o.path === f)) out.push({ path: f, url: safeUrl(c.url) ? c.url.replace(/\/commit\/([0-9a-f]+)$/, '/blob/$1/') + f.split('/').map(encodeURIComponent).join('/') : '', author: c.author, ts: c.ts });
+  }
+  return out;
+}
+function filesSection(t) {
+  const linked = t ? linkedFiles(t) : [];
+  return `<div class="files-sec"><label>Fichiers</label>
+    ${linked.length ? `<ul class="linked">${linked.map(f => `<li>${f.url ? `<a href="${esc(f.url)}" target="_blank" rel="noopener" title="${esc(f.path)}">${esc(f.path)}</a>` : `<span>${esc(f.path)}</span>`}<span class="num" style="margin-left:auto;flex:none">${esc(f.author)} · ${esc(relTime(f.ts))}</span></li>`).join('')}</ul>` : ''}
+    <div id="fBox"></div></div>`;
+}
+function bindFiles(task) {
+  let t = task;
+  const box = $('fBox'); if (!box) return;
+  const repo = P().repo;
+  if (!t) { box.innerHTML = '<p class="hint">Enregistre la tâche pour pouvoir y joindre des fichiers.</p>'; return; }
+  if (!GH) { box.innerHTML = '<p class="hint">L\'envoi de fichiers se fait depuis l\'appli de bureau Orbit.</p>'; return; }
+  if (!repo) { box.innerHTML = '<p class="hint">Ajoute le lien GitHub du projet dans Réglages → Projet pour pouvoir envoyer des fichiers.</p>'; return; }
+  if (!gh.connected) {
+    box.innerHTML = '<p class="hint">Connecte ton compte GitHub pour envoyer des fichiers dans le repo du projet.</p><div id="fLogin"><button type="button" class="ghost" id="fGo">Connecter mon compte GitHub</button></div>';
+    $('fGo').onclick = () => ghLoginInto($('fLogin'), ok => { if (ok) bindFiles(t); else bindFiles(t); });
+    return;
+  }
+  const c = cls(t.classId), key = `folder.${code()}.${t.classId || 'none'}`;
+  const pending = []; let lfsPats = [], sending = false;
+  box.innerHTML = `<div class="drop" id="fDrop" tabindex="0" role="button"><b>Glisse tes fichiers ici</b> ou clique pour les choisir<br><span class="num">Envoyés dans le repo avec le message « #${t.num} … », au nom de ${esc(gh.login)}</span></div>
+    <input type="file" id="fPick" multiple hidden>
+    <ul class="pend" id="fList"></ul>
+    <div class="g2" style="margin-top:6px"><div><label for="fDir">Dossier dans le repo</label><input id="fDir" value="${esc(LS.get(key) || 'assets/' + slug(c ? c.name : 'fichiers'))}" placeholder="assets/3d"></div>
+    <div><label for="fNote">Message <span class="opt">(optionnel)</span></label><input id="fNote" maxlength="200" placeholder="Ex. modèle low poly de la lanterne"></div></div>
+    <label class="cl" style="text-transform:none;font:inherit;color:inherit;margin-top:10px"><input type="checkbox" id="fReview"><span>Passer la tâche en « À vérifier » après l'envoi</span></label>
+    <div class="rowf" style="justify-content:space-between;margin-top:8px"><div id="fLfs" class="gh-status" style="margin:0"></div><button type="button" class="btn" id="fSend" disabled>Envoyer sur GitHub</button></div>
+    <p class="gh-status" id="fStatus"></p>`;
+  const dir = () => $('fDir').value.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const draw = () => {
+    $('fList').innerHTML = pending.map((f, i) => {
+      const path = (dir() ? dir() + '/' : '') + f.name, lfs = isLfsPath(path, lfsPats), big = !lfs && f.size > MAX_PLAIN;
+      return `<li><span title="${esc(path)}">${esc(f.name)}</span>${lfs ? '<span class="badge">LFS</span>' : ''}${big ? '<span class="badge o">trop gros sans LFS</span>' : ''}<span class="num">${fmtSize(f.size)}</span><button type="button" data-rm="${i}" aria-label="Retirer">×</button></li>`;
+    }).join('');
+    const blocked = pending.some(f => !isLfsPath((dir() ? dir() + '/' : '') + f.name, lfsPats) && f.size > MAX_PLAIN);
+    $('fSend').disabled = sending || !pending.length || blocked;
+    $('fSend').textContent = pending.length > 1 ? `Envoyer ${pending.length} fichiers` : 'Envoyer sur GitHub';
+  };
+  const addFiles = list => { for (const f of list) { if (!pending.find(p => p.name === f.name && p.size === f.size)) pending.push(f); } draw(); };
+  const drop = $('fDrop');
+  drop.onclick = () => $('fPick').click();
+  drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('fPick').click(); } };
+  $('fPick').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+  drop.ondragover = e => { if ([...(e.dataTransfer.types || [])].includes('Files')) { e.preventDefault(); drop.classList.add('over'); } };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files); };
+  $('fList').onclick = e => { const r = e.target.dataset.rm; if (r !== undefined) { pending.splice(+r, 1); draw(); } };
+  $('fDir').oninput = draw;
+  drawLfs($('fLfs'), repo, d => { lfsPats = d.patterns || []; draw(); });
+  $('fSend').onclick = async () => {
+    if (!pending.length || sending) return;
+    sending = true; draw();
+    const st = $('fStatus'); st.className = 'gh-status'; st.textContent = 'Lecture des fichiers…';
+    LS.set(key, dir());
+    try {
+      const files = await Promise.all(pending.map(async f => ({ path: (dir() ? dir() + '/' : '') + f.name, data: new Uint8Array(await f.arrayBuffer()) })));
+      const note = $('fNote').value.trim(), review = $('fReview').checked;
+      const title = note || (pending.length === 1 ? `Ajout de ${pending[0].name}` : `Ajout de ${pending.length} fichiers`);
+      const who = mem(me());
+      const message = `${review ? 'fix ' : ''}#${t.num} ${title}\n\n${files.map(f => '- ' + f.path).join('\n')}\n\nEnvoyé depuis Orbit${who ? ' par ' + who.name : ''}`;
+      ghListener = d => { if (d.state !== 'progress') return; st.textContent = d.step === 'file' ? `Envoi ${d.index + 1}/${d.total} : ${d.name}${d.lfs ? ' (LFS)' : ''}…` : d.step === 'commit' ? 'Création du commit…' : 'Connexion au repo…'; };
+      const r = await GH.commit(repo, files, message);
+      ghListener = null;
+      if (!r.ok) { st.className = 'gh-status err'; st.textContent = r.error; if (r.code === 'auth') { gh.connected = false; drawGhBtn(); } return; }
+      st.innerHTML = `Envoyé : <a href="${esc(r.data.url)}" target="_blank" rel="noopener">commit ${esc(r.data.sha.slice(0, 7))} ↗</a>${S.project.repo ? ' · il apparaîtra dans la tâche dès que GitHub aura prévenu le serveur.' : ''}`;
+      toast(`${files.length > 1 ? files.length + ' fichiers envoyés' : 'Fichier envoyé'} sur GitHub`);
+      if (review && t.status !== 'review' && t.status !== 'done') {
+        send({ op: 'task.put', item: { ...t, status: 'review' }, prevStatus: t.status });
+        t = { ...t, status: 'review' }; if ($('tStatus')) $('tStatus').value = 'review'; // le formulaire ouvert reste cohérent
+      }
+      pending.length = 0;
+    } catch (e) { st.className = 'gh-status err'; st.textContent = 'Envoi impossible : ' + (e.message || e); }
+    finally { sending = false; draw(); }
+  };
+  draw();
+}
+$('ghBtn').addEventListener('click', ghDialog);
+// Un fichier lâché hors de la zone prévue ne doit rien faire
+document.addEventListener('dragover', e => { if ([...(e.dataTransfer.types || [])].includes('Files') && !e.target.closest('.drop')) e.preventDefault(); });
+document.addEventListener('drop', e => { if (!e.target.closest('.drop') && e.dataTransfer.files.length) e.preventDefault(); });
+ghRefresh();
 
 // Migration du profil de la v1.0 (clé globale → clé par espace)
 if (LS.get('me') && code() && !me()) { setMe(LS.get('me')); LS.set('me', null); }

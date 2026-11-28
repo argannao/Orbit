@@ -85,7 +85,28 @@ Le serveur envoie chaque push vers l'espace dont le **lien GitHub** (Réglages �
 | `fix #4 collision du saut` | Relié **et** la tâche passe en « À vérifier ». |
 | Aussi reconnus | `fixes`, `closes`, `resolves`, `termine`, `fini` suivis de `#n` |
 
-## 4. Installer l'appli de bureau
+## 4. Envoyer des fichiers depuis l'appli (modèles 3D, textures, sons…)
+
+Pour les logiciels qui n'ont pas d'intégration Git (Blender, Aseprite, Substance, un séquenceur…), chaque membre envoie ses exports directement dans le repo depuis la tâche concernée.
+
+1. Bouton **Connecter GitHub** (barre latérale) : Orbit affiche un code et ouvre GitHub dans le navigateur, on entre le code et on valide. Le jeton est chiffré sur le PC (trousseau du système) et ne passe jamais par le serveur Orbit.
+2. Dans une tâche, section **Fichiers** : glisser-déposer ses fichiers, choisir le dossier du repo (retenu par classe), un message facultatif, et éventuellement « Passer la tâche en À vérifier ».
+3. Orbit crée **un commit au nom de la personne**, avec `#12` dans le message. Le webhook le relie ensuite à la tâche, où les fichiers apparaissent avec un lien vers GitHub.
+
+Chaque membre doit avoir le droit d'écrire sur le repo (collaborateur, ou membre de l'organisation).
+
+**Gros fichiers : Git LFS.** GitHub refuse les fichiers de plus de 100 Mo et un repo plein de binaires devient lent. Le bouton **Activer LFS** (compte GitHub ou section Fichiers) ajoute au `.gitattributes` les formats courants (`.fbx`, `.blend`, `.obj`, `.glb`, `.psd`, `.wav`, `.png` exclu…). Ensuite, ces fichiers passent par le stockage LFS de GitHub, dont le quota gratuit est limité. Sans LFS, Orbit bloque les fichiers de plus de 50 Mo.
+
+### Configuration (une fois, par le mainteneur d'Orbit)
+
+La connexion utilise une *OAuth App* GitHub avec le **Device Flow** :
+
+1. GitHub → *Settings → Developer settings → OAuth Apps → New OAuth App*.
+2. Nom `Orbit`, Homepage `https://github.com/argannao/Orbit`, Callback URL identique (non utilisée).
+3. Après création, coche **Enable Device Flow** et enregistre.
+4. Copie le **Client ID** dans `GITHUB_CLIENT_ID` en haut de `desktop/main.js`. Ce n'est pas un secret : aucun *client secret* n'est utilisé.
+
+## 5. Installer l'appli de bureau
 
 Sur la page **Releases** du repo :
 
@@ -109,11 +130,11 @@ Pour publier une mise à jour :
 
 Le tag doit correspondre à la version du `package.json`, sinon les applis installées ne verront pas la mise à jour. Si besoin, le workflow se relance à la main : *Actions → Build desktop → Run workflow*, avec le tag de la release à compléter.
 
-## 5. Utilisation
+## 6. Utilisation
 
 1. **Réglages → Projet** : nom, description, début, durée ou deadline, lien GitHub, webhook Discord.
 2. **Réglages → Phases** : les grandes étapes, avec leurs dates.
-3. **Réglages → Classes** : les rôles (Programmation, Graphisme, Développement, Tests…). Chaque membre en a une.
+3. **Réglages → Classes** : les rôles (Programmation, Graphisme, Développement, Tests…). Chaque membre peut en avoir plusieurs, et en créer une nouvelle directement depuis son profil.
 4. Créer les tâches avec leur classe, leurs dates et leurs sous-tâches.
 5. Chacun ouvre **Mes tâches** : ses tâches, les tâches libres de sa classe (« Je prends »), et un bouton pour avancer le statut.
 
@@ -121,7 +142,7 @@ Vues : **Bord** (jour, temps restant, progression par phase et par classe, retar
 
 Une tâche est **en retard** quand sa date de fin est passée et qu'elle n'est pas terminée.
 
-## 6. Développer / reconstruire
+## 7. Développer / reconstruire
 
 ```bash
 # serveur en local

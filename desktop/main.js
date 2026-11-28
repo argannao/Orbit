@@ -1,9 +1,12 @@
 // Orbit — coque de bureau Electron
-const { app, BrowserWindow, shell, Menu, ipcMain, net } = require('electron');
+const { app, BrowserWindow, shell, Menu, ipcMain, net, safeStorage } = require('electron');
+const { createGitHub } = require('./github');
 const path = require('path');
 const fs = require('fs');
 
 const REPO = 'argannao/Orbit';
+// Client ID public de l'OAuth App « Orbit » (Device Flow activé). Ce n'est pas un secret.
+const GITHUB_CLIENT_ID = '';
 if (!app.requestSingleInstanceLock()) app.quit();
 
 let win = null;
@@ -21,7 +24,7 @@ function createWindow() {
     if (/^https:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) e.preventDefault(); });
+  win.webContents.on('will-navigate', e => e.preventDefault());
 }
 
 ipcMain.on('app:version', e => { e.returnValue = app.getVersion(); });
@@ -72,6 +75,43 @@ function setupUpdates() {
 }
 ipcMain.on('update:check', () => { if (updater) updater.checkForUpdates().catch(() => emit({ state: 'error' })); else if (app.isPackaged) manualCheck(); else emit({ state: 'none' }); });
 ipcMain.on('update:install', () => { if (updater && lastUpdate && lastUpdate.state === 'ready') setImmediate(() => updater.quitAndInstall(false, true)); });
+
+// ---------- Compte GitHub de l'utilisateur ----------
+// Le jeton est chiffré par le système (safeStorage) et ne quitte jamais ce processus.
+function tokenStore() {
+  const file = path.join(app.getPath('userData'), 'github-token.bin');
+  return {
+    load() { try { const b = fs.readFileSync(file); return safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(b) : null; } catch { return null; } },
+    save(t) { if (!safeStorage.isEncryptionAvailable()) return; fs.writeFileSync(file, safeStorage.encryptString(t), { mode: 0o600 }); },
+    clear() { try { fs.unlinkSync(file); } catch {} },
+  };
+}
+let gh = null;
+function github() {
+  if (gh) return gh;
+  const dev = !app.isPackaged; // en développement seulement : possibilité de viser un faux GitHub pour les tests
+  gh = createGitHub({
+    fetch: (url, opts) => net.fetch(url, opts),
+    clientId: (dev && process.env.ORBIT_GITHUB_CLIENT_ID) || GITHUB_CLIENT_ID,
+    web: (dev && process.env.ORBIT_GITHUB_WEB) || undefined,
+    api: (dev && process.env.ORBIT_GITHUB_API) || undefined,
+    store: tokenStore(),
+    openUrl: url => { if (/^https:\/\//.test(url) || dev) shell.openExternal(url); },
+  });
+  return gh;
+}
+const wrap = fn => async (e, arg) => { try { return { ok: true, data: await fn(e, arg || {}) } } catch (err) { return { ok: false, error: err.message || String(err), code: err.code } } };
+ipcMain.handle('gh:status', wrap(() => github().status()));
+ipcMain.handle('gh:login', wrap(e => github().startLogin((err, st) => { if (!e.sender.isDestroyed()) e.sender.send('gh', err ? { state: 'error', message: err.message } : { state: 'connected', ...st }); })));
+ipcMain.handle('gh:cancel', wrap(() => github().cancelLogin()));
+ipcMain.handle('gh:logout', wrap(() => github().logout()));
+ipcMain.handle('gh:lfsStatus', wrap((e, a) => github().lfsStatus({ repoUrl: a.repoUrl })));
+ipcMain.handle('gh:enableLfs', wrap((e, a) => github().enableLfs({ repoUrl: a.repoUrl })));
+ipcMain.handle('gh:commit', wrap((e, a) => github().commitFiles({
+  repoUrl: a.repoUrl, message: a.message,
+  files: (Array.isArray(a.files) ? a.files : []).slice(0, 50).map(f => ({ path: String(f.path || ''), data: f.data })),
+  onProgress: p => { if (!e.sender.isDestroyed()) e.sender.send('gh', { state: 'progress', ...p }); },
+})));
 
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
 app.whenReady().then(() => { Menu.setApplicationMenu(null); createWindow(); setupUpdates(); });

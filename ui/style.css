@@ -303,3 +303,6 @@ textarea{min-height:80px;resize:vertical}
 .appver{background:var(--bg);border-radius:4px}
 .connect:not([hidden])~.appver{background:var(--sage)}
 a.btn,a.ghost{text-decoration:none;display:inline-flex;align-items:center}
+.newcls{margin-top:8px}
+.ctags{display:flex;flex-wrap:wrap;gap:4px 10px}
+.newcls button{white-space:nowrap;flex:none}

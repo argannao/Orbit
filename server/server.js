@@ -97,7 +97,11 @@ function cleanTask(st, t, prev) {
     updated: Date.now(),
   };
 }
-const cleanMember = m => ({ id: id(m.id) || crypto.randomUUID().slice(0, 12), name: str(m.name, 40).trim() || 'Anonyme', classId: id(m.classId) || '', color: color(m.color) });
+const cleanMember = m => {
+  // Un membre peut avoir plusieurs classes ; classId (la première) reste pour la compatibilité
+  const ids = [...new Set((Array.isArray(m.classIds) ? m.classIds : [m.classId]).map(id).filter(Boolean))].slice(0, 12);
+  return { id: id(m.id) || crypto.randomUUID().slice(0, 12), name: str(m.name, 40).trim() || 'Anonyme', classIds: ids, classId: ids[0] || '', color: color(m.color) };
+};
 const cleanClass = c => ({ id: id(c.id) || crypto.randomUUID().slice(0, 8), name: str(c.name, 40).trim() || 'Classe', color: color(c.color) });
 
 // ---------- Espaces : stockage ----------
@@ -127,6 +131,7 @@ function normalize(st) {
   // Compatibilité avec la v1.0 (pas de date de fin)
   if (!st.project.end) st.project.end = new Date(Date.parse(st.project.start) + DAY * (st.project.days || 9)).toISOString();
   if (!('discord' in st.project)) st.project.discord = '';
+  for (const m of st.members) if (!Array.isArray(m.classIds)) m.classIds = m.classId ? [m.classId] : [];
   return st;
 }
 for (const f of fs.readdirSync(SPACES_DIR)) {
@@ -210,7 +215,9 @@ function apply(st, op, actor) {
       if (i < 0) { if (st.classes.length >= 30) return false; st.classes.push(c); } else st.classes[i] = c; return true;
     }
     case 'class.del':
-      st.classes = st.classes.filter(c => c.id !== op.id); return true;
+      st.classes = st.classes.filter(c => c.id !== op.id);
+      for (const m of st.members) { m.classIds = (m.classIds || []).filter(c => c !== op.id); m.classId = m.classIds[0] || ''; }
+      return true;
     case 'project.put':
       if (!op.item || typeof op.item !== 'object') return false;
       st.project = cleanProject(op.item, st.project);

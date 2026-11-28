@@ -182,6 +182,11 @@ const unitShort = u => unit() === 1 ? `J${unitStart(u)}` : unit() === 7 ? `S${u 
 const curUnit = () => { const d = today(); return d >= 1 && d <= P().days ? Math.floor((d - 1) / unit()) : -1; };
 const fmtRange = t => unit() === 1 ? `J${t.startDay}${t.endDay !== t.startDay ? '→' + t.endDay : ''}` : `${fmtDate(dayDate(t.startDay))}${t.endDay !== t.startDay ? ' → ' + fmtDate(dayDate(t.endDay)) : ''}`;
 const cls = id => S && S.classes.find(c => c.id === id);
+// Classes d'un membre (plusieurs possibles ; les anciens profils n'en ont qu'une)
+const mClassIds = m => (m ? (Array.isArray(m.classIds) ? m.classIds : m.classId ? [m.classId] : []) : []);
+const mClasses = m => mClassIds(m).map(cls).filter(Boolean);
+const mClassNames = m => mClasses(m).map(c => c.name).join(' · ') || 'Sans classe';
+const hasClass = (m, cid) => !!cid && mClassIds(m).includes(cid);
 const mem = id => S && S.members.find(m => m.id === id);
 function prog(t) { if (t.status === 'done') return 100; const c = t.checklist || []; if (c.length) return Math.round(100 * c.filter(x => x.done).length / c.length); return COLS.find(x => x[0] === t.status)[2]; }
 const isLate = t => t.status !== 'done' && today() > t.endDay;
@@ -200,7 +205,7 @@ const unitCols = u => `grid-column:${unitStart(u)}/${unitEnd(u) + 1}`;
 function render() {
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.view === view));
   const m = mem(me());
-  $('meBtn').innerHTML = m ? `${av(m)}<span><b>${esc(m.name)}</b><small>${esc((cls(m.classId) || {}).name || 'Sans classe')}</small></span>` : '<span><b>Choisir mon profil</b></span>';
+  $('meBtn').innerHTML = m ? `${av(m)}<span><b>${esc(m.name)}</b><small>${esc(mClassNames(m))}</small></span>` : '<span><b>Choisir mon profil</b></span>';
   if (!S) { $('view').innerHTML = '<p class="mono">Connexion au serveur…</p>'; return; }
   $('crumb').textContent = `MISSION CONTROL · ${P().name}`.toUpperCase();
   const banner = connected ? '' : '<div class="offline-banner">Connexion perdue, reconnexion en cours. Les données affichées peuvent être en retard.</div>';
@@ -285,17 +290,17 @@ function mineItem(t, actions = true) {
 function vMoi() {
   const m = mem(me());
   if (!m) return '<div class="empty">Choisis ton profil pour voir tes tâches. <button class="btn sm" data-pickme="1">Choisir</button></div>';
-  const c = cls(m.classId), po = { crit: 0, haute: 1, normale: 2, basse: 3 };
+  const cs = mClasses(m), po = { crit: 0, haute: 1, normale: 2, basse: 3 };
   const sort = a => a.sort((x, y) => (isLate(y) - isLate(x)) || (po[x.prio] - po[y.prio]) || x.endDay - y.endDay);
   const mine = sort(S.tasks.filter(t => t.assignees.includes(m.id) && t.status !== 'done'));
-  const free = sort(S.tasks.filter(t => !t.assignees.length && t.status !== 'done' && (!c || t.classId === c.id)));
+  const free = sort(S.tasks.filter(t => !t.assignees.length && t.status !== 'done' && (!cs.length || cs.some(c => c.id === t.classId))));
   const done = S.tasks.filter(t => t.assignees.includes(m.id) && t.status === 'done');
-  return `<div class="mine-head"><div><p class="mono" style="margin-bottom:8px">Ordre de mission · ${esc(m.name)}</p><h1>Classe <em>${esc(c ? c.name : 'non définie')}</em></h1></div>
+  return `<div class="mine-head"><div><p class="mono" style="margin-bottom:8px">Ordre de mission · ${esc(m.name)}</p><h1>${cs.length > 1 ? 'Classes' : 'Classe'} <em>${cs.length ? cs.map(c => esc(c.name)).join(' & ') : 'non définie'}</em></h1></div>
     <button class="btn" data-newtask="1">+ Nouvelle tâche</button></div>
   <div class="section-h"><h2>Mes tâches</h2><span class="mono">${mine.length} active${mine.length > 1 ? 's' : ''}</span></div>
   ${mine.length ? `<div class="mine-list">${mine.map(t => mineItem(t)).join('')}</div>` : '<div class="empty">Rien d\'assigné. Prends une tâche disponible ci-dessous.</div>'}
-  <div class="section-h"><h2>Disponibles${c ? ' en ' + esc(c.name) : ''}</h2><span class="mono">${free.length} libre${free.length > 1 ? 's' : ''}</span></div>
-  ${free.length ? `<div class="mine-list">${free.map(t => mineItem(t)).join('')}</div>` : '<div class="empty">Aucune tâche libre pour ta classe.</div>'}
+  <div class="section-h"><h2>Disponibles${cs.length ? (cs.length > 1 ? ' dans tes classes' : ' en ' + esc(cs[0].name)) : ''}</h2><span class="mono">${free.length} libre${free.length > 1 ? 's' : ''}</span></div>
+  ${free.length ? `<div class="mine-list">${free.map(t => mineItem(t)).join('')}</div>` : `<div class="empty">Aucune tâche libre ${cs.length > 1 ? 'dans tes classes' : 'pour ta classe'}.</div>`}
   <div class="section-h"><h2>Terminées</h2><span class="mono">${done.length}</span></div>
   ${done.length ? `<div class="mine-list">${done.map(t => mineItem(t, false)).join('')}</div>` : '<div class="empty">Pas encore de tâche terminée.</div>'}`;
 }
@@ -350,7 +355,7 @@ function vEquipe() {
   <div class="legend"><span><i style="background:#333"></i>Libre</span><span><i style="background:#56695a"></i>1 tâche</span><span><i style="background:var(--sage2)"></i>2 tâches</span><span><i style="background:var(--sage)"></i>3 ou plus</span><span><i style="background:#3d4a3f"></i>Terminé</span><span><i style="background:var(--orange)"></i>Retard</span></div>` : '<div class="empty" style="margin-top:14px">Personne dans l\'équipe pour l\'instant.</div>'}
   <div class="section-h"><h2>Membres</h2><span class="mono">${S.members.length}</span></div>
   <div class="members">${S.members.map(m => { const mt = S.tasks.filter(t => t.assignees.includes(m.id)); const act = mt.filter(t => t.status !== 'done');
-    return `<article class="mcard"><header>${av(m)}<div><h3>${esc(m.name)}</h3>${ctag(cls(m.classId))}</div><button class="ghost sm" style="margin-left:auto" data-editmember="${esc(m.id)}">Modifier</button></header>
+    return `<article class="mcard"><header>${av(m)}<div><h3>${esc(m.name)}</h3><div class="ctags">${mClasses(m).map(ctag).join('') || ctag(null)}</div></div><button class="ghost sm" style="margin-left:auto" data-editmember="${esc(m.id)}">Modifier</button></header>
     <div class="bar"><i style="width:${pct(mt)}%"></i></div>
     <div class="counts">${COLS.map(([k, l]) => `<span class="tag" style="flex-direction:column;align-items:flex-start"><b style="color:var(--ink)">${mt.filter(t => t.status === k).length}</b>${l}</span>`).join('')}</div>
     <ul>${act.map(t => `<li data-id="${esc(t.id)}">${t.status === 'doing' ? '▶ ' : ''}#${t.num} ${esc(t.title)}</li>`).join('') || '<li style="color:var(--mute);cursor:default">Aucune tâche active</li>'}</ul></article>`; }).join('')}
@@ -378,27 +383,50 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && me() && $(
 function pickMe() {
   if (!S) return;
   open(`<h2>Qui es-tu ?</h2><p class="hint">Ton profil dans l'espace « ${esc(P().name)} ». Il est gardé sur cet ordinateur.</p>
-    ${S.members.length ? `<div class="pick">${S.members.map(m => `<button data-iam="${esc(m.id)}">${av(m)}<span><b>${esc(m.name)}</b><br><span class="tag">${esc((cls(m.classId) || {}).name || 'Sans classe')}</span></span></button>`).join('')}</div>
+    ${S.members.length ? `<div class="pick">${S.members.map(m => `<button data-iam="${esc(m.id)}">${av(m)}<span><b>${esc(m.name)}</b><br><span class="tag">${esc(mClassNames(m))}</span></span></button>`).join('')}</div>
     <div class="section-h" style="margin-top:22px"><h2 style="font-size:16px">Nouveau membre</h2></div>` : ''}
-    <form id="fNewMe"><div class="g2"><div><label for="nmName">Pseudo</label><input id="nmName" required maxlength="40"></div>
-    <div><label for="nmClass">Classe</label><select id="nmClass">${S.classes.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></div></div>
+    <form id="fNewMe"><label for="nmName">Pseudo</label><input id="nmName" required maxlength="40">
+    <label>Tes classes <span class="opt">(plusieurs possibles)</span></label>${classPickerHtml('nmCls')}
     <div class="dlg-acts"><button type="button" class="ghost" data-leave="1">Changer d'espace</button><button class="btn">Rejoindre l'équipe</button></div></form>`);
+  const nmSel = new Set(); bindClassPicker('nmCls', nmSel);
   $('fNewMe').onsubmit = e => {
     e.preventDefault();
     const used = S.members.map(m => m.color), mid = rid();
-    if (send({ op: 'member.put', item: { id: mid, name: $('nmName').value.trim(), classId: $('nmClass').value, color: PALETTE.find(c => !used.includes(c)) || PALETTE[S.members.length % PALETTE.length] } })) { setMe(mid); close(); view = 'moi'; render(); }
+    if (send({ op: 'member.put', item: { id: mid, name: $('nmName').value.trim(), classIds: [...nmSel], color: PALETTE.find(c => !used.includes(c)) || PALETTE[S.members.length % PALETTE.length] } })) { setMe(mid); close(); view = 'moi'; render(); }
   };
 }
 
 function memberForm(m) {
   const col = m ? m.color : PALETTE[S.members.length % PALETTE.length];
   open(`<h2>${m ? 'Modifier le membre' : 'Nouveau membre'}</h2><form id="fMem">
-    <div class="g2"><div><label for="mName">Pseudo</label><input id="mName" required maxlength="40" value="${esc(m ? m.name : '')}"></div>
-    <div><label for="mClass">Classe</label><select id="mClass">${S.classes.map(c => `<option value="${esc(c.id)}"${m && m.classId === c.id ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div></div>
+    <label for="mName">Pseudo</label><input id="mName" required maxlength="40" value="${esc(m ? m.name : '')}">
+    <label>Classes <span class="opt">(plusieurs possibles)</span></label>${classPickerHtml('mCls')}
     <label for="mColor">Couleur</label><input id="mColor" type="color" value="${esc(col)}" style="width:80px">
     <div class="dlg-acts">${m ? '<button type="button" class="ghost danger" id="mDel">Retirer de l\'équipe</button>' : ''}<button type="button" class="ghost" data-close="1">Annuler</button><button class="btn">Enregistrer</button></div></form>`);
-  $('fMem').onsubmit = e => { e.preventDefault(); if (send({ op: 'member.put', item: { id: m ? m.id : rid(), name: $('mName').value.trim(), classId: $('mClass').value, color: $('mColor').value } })) close(); };
+  const mSel = new Set(mClassIds(m)); bindClassPicker('mCls', mSel);
+  $('fMem').onsubmit = e => { e.preventDefault(); if (send({ op: 'member.put', item: { id: m ? m.id : rid(), name: $('mName').value.trim(), classIds: [...mSel], color: $('mColor').value } })) close(); };
   if (m) $('mDel').onclick = ev => confirmBtn(ev.target, 'Confirmer le retrait', () => { send({ op: 'member.del', id: m.id }); if (m.id === me()) setMe(null); close(); });
+}
+
+// Sélecteur de classes : plusieurs choix, et création d'une nouvelle classe sur place
+function classPickerHtml(id) {
+  return `<div class="chips" id="${id}"></div><div class="rowf newcls"><input id="${id}New" maxlength="40" placeholder="Nouvelle classe (ex. Animation, Narration…)"><button type="button" class="ghost sm" id="${id}Add">+ Ajouter</button></div>`;
+}
+function bindClassPicker(id, sel) {
+  const extra = []; // classes créées ici, pas encore revenues du serveur
+  const all = () => [...S.classes, ...extra.filter(x => !S.classes.find(c => c.id === x.id))];
+  const draw = () => { $(id).innerHTML = all().map(c => `<button type="button" class="chip" data-cp="${esc(c.id)}" aria-pressed="${sel.has(c.id)}"><span class="tag"><i style="background:${esc(c.color)}"></i></span>${esc(c.name)}</button>`).join('') || '<span class="hint">Aucune classe pour l\'instant : crée la tienne.</span>'; };
+  draw();
+  $(id).onclick = e => { const b = e.target.closest('[data-cp]'); if (!b) return; const c = b.dataset.cp; sel.has(c) ? sel.delete(c) : sel.add(c); b.setAttribute('aria-pressed', sel.has(c)); };
+  const add = () => {
+    const name = $(id + 'New').value.trim(); if (!name) return;
+    const ex = all().find(c => c.name.toLowerCase() === name.toLowerCase());
+    if (ex) sel.add(ex.id);
+    else { const c = { id: rid(), name, color: PALETTE[all().length % PALETTE.length] }; if (!send({ op: 'class.put', item: c })) return; extra.push(c); sel.add(c.id); }
+    $(id + 'New').value = ''; draw();
+  };
+  $(id + 'Add').onclick = add;
+  $(id + 'New').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); add(); } };
 }
 
 function confirmBtn(b, label, fn) { if (b.dataset.sure) return fn(); b.dataset.sure = '1'; b.textContent = label; }
@@ -406,7 +434,7 @@ function confirmBtn(b, label, fn) { if (b.dataset.sure) return fn(); b.dataset.s
 function taskForm(t, preset = {}) {
   const days = P().days, m = mem(me());
   const d0 = Math.min(Math.max(today(), 1), days);
-  const v = t || { title: '', classId: preset.classId || fClass || (m && m.classId) || '', assignees: preset.assignees || [], status: 'todo', prio: 'normale', startDay: d0, endDay: d0, checklist: [], notes: '' };
+  const v = t || { title: '', classId: preset.classId || fClass || mClassIds(m)[0] || '', assignees: preset.assignees || [], status: 'todo', prio: 'normale', startDay: d0, endDay: d0, checklist: [], notes: '' };
   let cl = (v.checklist || []).map(x => ({ ...x }));
   const sel = new Set(v.assignees);
   const minD = dayToInput(1), maxD = dayToInput(days);
@@ -429,7 +457,7 @@ function taskForm(t, preset = {}) {
   </form>`, true);
   const drawWho = () => {
     const c = $('tClass').value;
-    const list = [...S.members].sort((a, b) => (b.classId === c) - (a.classId === c));
+    const list = [...S.members].sort((a, b) => hasClass(b, c) - hasClass(a, c));
     $('tWho').innerHTML = list.map(x => `<button type="button" class="chip" data-who="${esc(x.id)}" aria-pressed="${sel.has(x.id)}">${av(x)}${esc(x.name)}</button>`).join('') || '<span class="hint">Aucun membre.</span>';
   };
   const drawCl = () => { $('tCl').innerHTML = cl.map((x, i) => `<div class="cl ${x.done ? 'done' : ''}"><input type="checkbox" data-ci="${i}" ${x.done ? 'checked' : ''} aria-label="Fait"><span>${esc(x.t)}</span><button type="button" data-cr="${i}" aria-label="Retirer">×</button></div>`).join(''); };

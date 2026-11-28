@@ -53,6 +53,7 @@ function connect() {
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
     if (m.type === 'state') { S = m.state; online = m.online || 0; afterState(); }
+    if (m.type === 'online') { online = m.online || 0; setConn(); if (S && view === 'bord') render(); }
     if (m.type === 'error') toast(m.message);
   };
   ws.onclose = () => {

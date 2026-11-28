@@ -8,5 +8,13 @@ services:
     env_file: .env
     volumes:
       - orbit-data:/data
+    # Le serveur n'écrit que dans /data : le reste du conteneur est en lecture seule, sans privilèges
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 volumes:
   orbit-data:

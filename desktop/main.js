@@ -1,5 +1,5 @@
 // Orbit — coque de bureau Electron
-const { app, BrowserWindow, shell, Menu, ipcMain, net, safeStorage } = require('electron');
+const { app, BrowserWindow, shell, Menu, ipcMain, net, safeStorage, session } = require('electron');
 const { createGitHub } = require('./github');
 const path = require('path');
 const fs = require('fs');
@@ -100,7 +100,11 @@ function github() {
   });
   return gh;
 }
-const wrap = fn => async (e, arg) => { try { return { ok: true, data: await fn(e, arg || {}) } } catch (err) { return { ok: false, error: err.message || String(err), code: err.code } } };
+const fromApp = e => { try { return new URL(e.senderFrame.url).protocol === 'file:'; } catch { return false; } };
+const wrap = fn => async (e, arg) => {
+  if (!fromApp(e)) return { ok: false, error: 'Appel refusé.' }; // seule l'interface d'Orbit peut utiliser le compte GitHub
+  try { return { ok: true, data: await fn(e, arg || {}) } } catch (err) { return { ok: false, error: err.message || String(err), code: err.code } }
+};
 ipcMain.handle('gh:status', wrap(() => github().status()));
 ipcMain.handle('gh:login', wrap(e => github().startLogin((err, st) => { if (!e.sender.isDestroyed()) e.sender.send('gh', err ? { state: 'error', message: err.message } : { state: 'connected', ...st }); })));
 ipcMain.handle('gh:cancel', wrap(() => github().cancelLogin()));
@@ -114,5 +118,11 @@ ipcMain.handle('gh:commit', wrap((e, a) => github().commitFiles({
 })));
 
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
-app.whenReady().then(() => { Menu.setApplicationMenu(null); createWindow(); setupUpdates(); });
+app.whenReady().then(() => {
+  Menu.setApplicationMenu(null);
+  session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+  createWindow(); setupUpdates();
+});
+app.on('web-contents-created', (_e, wc) => wc.on('will-attach-webview', ev => ev.preventDefault()));
 app.on('window-all-closed', () => app.quit());

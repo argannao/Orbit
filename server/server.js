@@ -19,10 +19,12 @@ const DISCORD_WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || ''; // repli si l
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const UI_DIR = process.env.UI_DIR || path.join(__dirname, '..', 'ui');
 const SPACES_DIR = path.join(DATA_DIR, 'spaces');
-const MAX_ACTIVITY = 400, MAX_COMMITS = 600, MAX_SPACES = 200, MAX_DAYS = 730;
+const UI_ROOT = path.resolve(UI_DIR);
+const MAX_ACTIVITY = 400, MAX_COMMITS = 600, MAX_SPACES = 200, MAX_DAYS = 730, MAX_TASKS = 2000;
 const DAY = 864e5;
 
 if (!ADMIN_CODE) console.warn('[orbit] ADMIN_CODE est vide : la création d\'espaces est désactivée.');
+if (!GITHUB_SECRET) console.warn('[orbit] GITHUB_SECRET est vide : le webhook GitHub est désactivé.');
 fs.mkdirSync(SPACES_DIR, { recursive: true });
 
 // ---------- Modèles ----------
@@ -153,7 +155,7 @@ if (fs.existsSync(LEGACY)) {
 }
 
 function createSpace(body) {
-  const tpl = TEMPLATES[body.template] || TEMPLATES.vide;
+  const tpl = Object.hasOwn(TEMPLATES, body.template) ? TEMPLATES[body.template] : TEMPLATES.vide;
   const project = cleanProject(body);
   const st = {
     version: 2, id: crypto.randomUUID().slice(0, 12), code: newCode(), created: Date.now(),
@@ -185,6 +187,7 @@ function apply(st, op, actor) {
     case 'task.put': {
       if (!op.item || typeof op.item !== 'object') return false;
       const prev = st.tasks.find(t => t.id === op.item.id);
+      if (!prev && st.tasks.length >= MAX_TASKS) return false;
       const t = cleanTask(st, op.item, prev);
       if (prev) Object.assign(prev, t); else st.tasks.push(t);
       if (!prev) log(st, 'task', `${who} a créé #${t.num} ${t.title}`, { num: t.num });
@@ -267,7 +270,7 @@ function handlePush(st, payload) {
   return added;
 }
 function verifySig(raw, sig) {
-  if (!GITHUB_SECRET) return true;
+  if (!GITHUB_SECRET) return false; // sans secret, n'importe qui pourrait inventer des commits
   if (typeof sig !== 'string' || !sig.startsWith('sha256=')) return false;
   const exp = Buffer.from('sha256=' + crypto.createHmac('sha256', GITHUB_SECRET).update(raw).digest('hex'));
   const got = Buffer.from(sig);
@@ -335,13 +338,14 @@ const server = http.createServer((req, res) => {
     });
   }
   if (req.method !== 'GET') { res.writeHead(405); return res.end(); }
-  let p = path.normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '');
+  let p;
+  try { p = path.normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, ''); } catch { res.writeHead(400); return res.end(); }
   if (!p) p = 'index.html';
-  const file = path.join(UI_DIR, p);
-  if (!file.startsWith(path.resolve(UI_DIR))) { res.writeHead(403); return res.end(); }
+  const file = path.join(UI_ROOT, p);
+  if (!file.startsWith(UI_ROOT + path.sep)) { res.writeHead(403); return res.end(); }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404); return res.end('not found'); }
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' }); res.end(data);
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY' }); res.end(data);
   });
 });
 
@@ -355,23 +359,35 @@ server.on('upgrade', (req, sock, head) => {
   if (!sid) { sock.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return sock.destroy(); }
   wss.handleUpgrade(req, sock, head, ws => { ws.spaceId = sid; wss.emit('connection', ws); });
 });
-const clientsOf = st => [...wss.clients].filter(c => c.spaceId === st.id);
+const clientsOf = st => [...wss.clients].filter(c => c.spaceId === st.id && c.readyState === 1);
+const stateMsg = (st, n) => JSON.stringify({ type: 'state', state: st, online: n });
+// Une rafale d'opérations (ex. décalage de toutes les tâches) ne donne qu'un envoi de l'état complet
+const queued = new Set();
 function broadcast(st) {
-  const list = clientsOf(st);
-  const msg = JSON.stringify({ type: 'state', state: st, online: list.length });
-  for (const c of list) if (c.readyState === 1) c.send(msg);
+  if (queued.has(st.id)) return;
+  queued.add(st.id);
+  setTimeout(() => {
+    queued.delete(st.id);
+    const list = clientsOf(st), msg = stateMsg(st, list.length);
+    for (const c of list) c.send(msg);
+  }, 25);
+}
+function presence(st) {
+  const list = clientsOf(st), msg = JSON.stringify({ type: 'online', online: list.length });
+  for (const c of list) c.send(msg);
 }
 wss.on('connection', ws => {
   const st = spaces.get(ws.spaceId); if (!st) return ws.close();
   ws.isAlive = true; ws.on('pong', () => { ws.isAlive = true; });
-  broadcast(st);
+  ws.send(stateMsg(st, clientsOf(st).length));
+  presence(st);
   ws.on('message', raw => {
     let msg; try { msg = JSON.parse(raw); } catch { return; }
     if (!msg || typeof msg.op !== 'string') return;
     try { if (apply(st, msg, id(msg.actor))) { save(st); broadcast(st); } }
     catch (e) { console.warn('[op]', e.message); ws.send(JSON.stringify({ type: 'error', message: 'Opération refusée' })); }
   });
-  ws.on('close', () => broadcast(st));
+  ws.on('close', () => presence(st));
 });
 setInterval(() => { for (const ws of wss.clients) { if (!ws.isAlive) ws.terminate(); else { ws.isAlive = false; ws.ping(); } } }, 30000);
 

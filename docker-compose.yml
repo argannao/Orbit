@@ -4,7 +4,7 @@ services:
     container_name: orbit
     restart: unless-stopped
     ports:
-      - "8787:8787"
+      - "${ORBIT_BIND:-8787}:8787"
     env_file: .env
     volumes:
       - orbit-data:/data

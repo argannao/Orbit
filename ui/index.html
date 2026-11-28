@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http: https: ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'">
 <title>Orbit</title>
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="style.css">
@@ -41,15 +41,56 @@
 <section id="connect" class="connect" hidden>
   <div class="connect-card">
     <p class="mono">ORBIT · CONNEXION</p>
-    <h1>Rejoindre<br>la mission</h1>
-    <form id="connectForm">
-      <label for="cUrl">Adresse du serveur</label>
-      <input id="cUrl" required placeholder="https://orbit.mondomaine.fr ou http://192.168.1.20:8787" autocomplete="url">
-      <label for="cCode">Code d'équipe</label>
-      <input id="cCode" type="password" placeholder="Donné par le chef de projet" autocomplete="off">
-      <p class="err" id="cErr"></p>
-      <button class="btn" type="submit">Se connecter</button>
-    </form>
+    <div class="ctabs" role="tablist">
+      <button type="button" role="tab" data-ctab="join" aria-selected="true">Rejoindre un espace</button>
+      <button type="button" role="tab" data-ctab="create" aria-selected="false">Créer un espace</button>
+    </div>
+
+    <div id="paneJoin">
+      <h1>Rejoindre<br>la mission</h1>
+      <div id="recent" class="recent"></div>
+      <form id="connectForm">
+        <label for="cUrl">Adresse du serveur</label>
+        <input id="cUrl" required placeholder="https://orbit.mondomaine.fr ou http://192.168.1.20:8787" autocomplete="url">
+        <label for="cCode">Code de l'espace</label>
+        <input id="cCode" required placeholder="ABCD-EFGH-JKLM" autocomplete="off" spellcheck="false" class="code-in">
+        <p class="err" id="cErr"></p>
+        <button class="btn" type="submit">Se connecter</button>
+      </form>
+    </div>
+
+    <div id="paneCreate" hidden>
+      <h1>Nouvel<br>espace</h1>
+      <form id="createForm">
+        <label for="nUrl">Adresse du serveur</label>
+        <input id="nUrl" required placeholder="https://orbit.mondomaine.fr" autocomplete="url">
+        <label for="nAdmin">Code administrateur du serveur</label>
+        <input id="nAdmin" type="password" required autocomplete="off" placeholder="ADMIN_CODE du fichier .env">
+        <label for="nName">Nom du projet</label>
+        <input id="nName" required maxlength="80" placeholder="Ex. Lanterne">
+        <label for="nTpl">Type de projet</label>
+        <select id="nTpl">
+          <option value="jam">Game jam : rôles prog, graphisme, son, design</option>
+          <option value="logiciel">Projet logiciel : dev, design, tests, gestion</option>
+          <option value="vide">Vide : je configure tout moi-même</option>
+        </select>
+        <div class="cg3">
+          <div><label for="nStart">Début</label><input id="nStart" type="datetime-local" required></div>
+          <div><label for="nDays">Durée (jours)</label><input id="nDays" type="number" min="1" max="730" value="9" required></div>
+          <div><label for="nEnd">Deadline</label><input id="nEnd" type="datetime-local" required></div>
+        </div>
+        <label for="nRepo">Lien GitHub du projet <span class="opt">(optionnel)</span></label>
+        <input id="nRepo" placeholder="https://github.com/equipe/mon-projet" autocomplete="off">
+        <p class="err" id="nErr"></p>
+        <button class="btn" type="submit">Créer l'espace</button>
+      </form>
+      <div id="created" hidden>
+        <p class="lead">Espace créé. Donne ce code à ton équipe pour qu'elle le rejoigne :</p>
+        <div class="code-box"><code id="newCode"></code><button type="button" class="ghost-dark" id="copyCode">Copier</button></div>
+        <p class="hint-dark" id="createdHint"></p>
+        <button class="btn" type="button" id="enterSpace">Entrer dans l'espace</button>
+      </div>
+    </div>
   </div>
 </section>
 

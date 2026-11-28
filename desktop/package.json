@@ -1,8 +1,8 @@
 {
   "name": "orbit",
   "productName": "Orbit",
-  "version": "1.0.0",
-  "description": "Gestion de projet d'équipe pour game jam",
+  "version": "1.1.0",
+  "description": "Gestion de projet d'équipe : qui fait quoi, planning, suivi GitHub",
   "author": {
     "name": "Argan",
     "email": "argan@users.noreply.github.com"

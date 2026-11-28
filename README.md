@@ -1,47 +1,47 @@
 # Orbit
 
-Outil de gestion de projet pour une équipe de game jam : qui fait quoi, dans quelle classe, où en est chaque tâche, et quels commits du jeu y sont liés.
+Outil de gestion de projet d'équipe : qui fait quoi, dans quelle classe, où en est chaque tâche, et quels commits y sont liés. Pensé au départ pour les game jams, il sert aussi bien pour un projet de quelques jours que pour plusieurs mois.
 
-- **Appli de bureau** (Windows, Linux) : bord de mission, mes tâches, tableau kanban, planning par phases, charge de l'équipe, activité.
-- **Serveur de synchro** (Docker, sur le mini PC) : tout le monde voit les mêmes données en temps réel.
-- **Lien GitHub** : chaque push sur le repo du jeu arrive dans l'appli, et `#12` dans un message de commit relie ce commit à la tâche 12.
+- **Appli de bureau** (Windows, Linux) : bord de mission, mes tâches, tableau kanban, planning par phases, charge de l'équipe, activité. Mise à jour automatique depuis les releases GitHub.
+- **Serveur** (Docker, sur ton mini PC) : héberge plusieurs **espaces**, un par projet ou par équipe, synchronisés en temps réel.
+- **Lien GitHub** : chaque push sur le repo d'un projet arrive dans son espace, et `#12` dans un message de commit relie ce commit à la tâche 12.
 - **Discord** (optionnel) : les tâches terminées et les push sont annoncés dans un salon.
 
 Aucune IA n'est utilisée par l'outil : c'est un tableau de suivi, rien n'est généré.
 
 ```
-orbit/
-├── server/      serveur Node.js (WebSocket + webhook GitHub), données dans un fichier JSON
+Orbit/
+├── server/      serveur Node.js (WebSocket + API + webhook GitHub), un fichier JSON par espace
 ├── ui/          interface (HTML/CSS/JS, sans framework), utilisée par l'appli et le navigateur
 ├── desktop/     coque Electron + configuration des installeurs
 ├── Dockerfile, docker-compose.yml, .env.example
-└── .github/workflows/build-desktop.yml   construit les installeurs sur GitHub
+└── .github/workflows/build-desktop.yml   construit les installeurs et les attache aux releases
 ```
 
 ---
 
-## 1. Installer le serveur sur le mini PC
+## 1. Installer le serveur
 
 ```bash
 git clone https://github.com/argannao/Orbit.git orbit && cd orbit
-cp .env.example .env        # puis remplis TEAM_CODE et GITHUB_SECRET
+cp .env.example .env        # puis remplis ADMIN_CODE et GITHUB_SECRET
 docker compose up -d --build
-curl http://localhost:8787/health   # → {"ok":true,...}
+curl http://localhost:8787/health   # → {"ok":true,"app":"orbit",...}
 ```
-
-Variables du `.env` :
 
 | Variable | Rôle |
 |---|---|
-| `TEAM_CODE` | Code que chaque membre tape à la première connexion. Mets quelque chose de long. |
-| `GITHUB_SECRET` | Secret partagé avec le webhook GitHub (vérification de signature). |
-| `DISCORD_WEBHOOK_URL` | Optionnel. Salon Discord → Modifier le salon → Intégrations → Webhooks → Copier l'URL. |
+| `ADMIN_CODE` | Autorise la création d'espaces. À garder pour toi (ou pour les chefs de projet). Vide = création désactivée. |
+| `GITHUB_SECRET` | Secret des webhooks GitHub, le même pour tous les repos branchés sur ce serveur. |
+| `DISCORD_WEBHOOK_URL` | Optionnel. Salon Discord par défaut pour les espaces qui n'ont pas configuré le leur. |
 
-Les données sont dans le volume Docker `orbit-data` (`/data/state.json`). Pour une sauvegarde : `docker cp orbit:/data/state.json ./sauvegarde.json`.
+Les données sont dans le volume Docker `orbit-data`, un fichier par espace dans `/data/spaces/`. Sauvegarde : `docker cp orbit:/data ./sauvegarde-orbit`.
+
+Mise à jour du serveur : `git pull && docker compose up -d --build`.
 
 ### Accès depuis l'extérieur (reverse proxy)
 
-Les coéquipiers doivent joindre le serveur depuis chez eux, et GitHub doit pouvoir appeler le webhook. Mets un sous-domaine en HTTPS devant le port 8787, avec le WebSocket autorisé. Exemple Caddy :
+Les coéquipiers doivent joindre le serveur depuis chez eux, et GitHub doit pouvoir appeler le webhook. Mets un sous-domaine en HTTPS devant le port 8787, **avec le WebSocket autorisé**. Exemple Caddy :
 
 ```
 orbit.mondomaine.fr {
@@ -49,24 +49,35 @@ orbit.mondomaine.fr {
 }
 ```
 
-Exemple Nginx Proxy Manager : nouveau Proxy Host → `localhost:8787`, coche **Websockets Support** et un certificat SSL.
+Avec Nginx Proxy Manager : Proxy Host → `localhost:8787`, coche **Websockets Support** et un certificat SSL.
 
-Sans reverse proxy, l'appli marche aussi en réseau local (`http://IP-du-mini-pc:8787`), mais le webhook GitHub ne pourra pas arriver.
+L'interface est aussi accessible dans un navigateur à l'adresse du serveur, pratique pour quelqu'un qui ne veut rien installer.
 
-L'interface est aussi accessible dans un navigateur à l'adresse du serveur, pratique pour un coéquipier qui ne veut rien installer.
+## 2. Créer un espace
 
-## 2. Brancher le repo GitHub du jeu
+Dans l'appli, écran de connexion → **Créer un espace** :
 
-Sur le repo **du jeu** : *Settings → Webhooks → Add webhook*
+- adresse du serveur et `ADMIN_CODE` ;
+- nom du projet et type : **Game jam**, **Projet logiciel** ou **Vide** (le type pré-remplit les classes et découpe les phases sur la durée) ;
+- **début**, **durée en jours** ou **deadline** (les deux restent synchronisées) ;
+- lien GitHub du projet (optionnel, modifiable ensuite).
+
+Orbit affiche alors le **code de l'espace** (`ABCD-EFGH-JKLM`) à donner à l'équipe. Les autres membres choisissent **Rejoindre un espace** avec l'adresse du serveur et ce code. Le code reste visible dans *Réglages → Espace & connexion*.
+
+Les espaces déjà utilisés sur un ordinateur apparaissent dans « Espaces récents » pour s'y reconnecter en un clic.
+
+## 3. Brancher un repo GitHub
+
+Sur le repo du projet : *Settings → Webhooks → Add webhook*
 
 - **Payload URL** : `https://orbit.mondomaine.fr/github/webhook`
 - **Content type** : `application/json` (le format formulaire marche aussi)
 - **Secret** : la valeur de `GITHUB_SECRET`
 - **Events** : *Just the push event*
 
-GitHub envoie un ping qui doit répondre en vert. Renseigne aussi l'URL du repo dans *Réglages → Projet* de l'appli (bouton « Ouvrir le repo »).
+Le serveur envoie chaque push vers l'espace dont le **lien GitHub** (Réglages → Projet) correspond à ce repo. Plusieurs projets peuvent donc partager le même serveur et la même URL de webhook.
 
-### Convention de commits pour l'équipe
+### Convention de commits
 
 | Message | Effet |
 |---|---|
@@ -74,43 +85,43 @@ GitHub envoie un ping qui doit répondre en vert. Renseigne aussi l'URL du repo 
 | `fix #4 collision du saut` | Relié **et** la tâche passe en « À vérifier ». |
 | Aussi reconnus | `fixes`, `closes`, `resolves`, `termine`, `fini` suivis de `#n` |
 
-Le numéro de chaque tâche est affiché sur sa carte (`#4`).
+## 4. Installer l'appli de bureau
 
-## 3. Installer l'appli de bureau
+Sur la page **Releases** du repo :
 
-- **Windows** : `Orbit-Setup-1.0.0.exe` (recommandé, se met à jour tout seul), ou le zip portable `Orbit-1.0.0-win.zip`.
-- **Linux** : `Orbit-1.0.0.AppImage` (recommandé, se met à jour tout seul ; `chmod +x` puis double-clic), ou `sudo apt install ./orbit_1.0.0_amd64.deb`.
+- **Windows** : `Orbit-Setup-x.y.z.exe` (recommandé, se met à jour tout seul), ou le zip portable `Orbit-x.y.z-win.zip`.
+- **Linux** : `Orbit-x.y.z.AppImage` (recommandé, se met à jour tout seul ; `chmod +x` puis double-clic), ou `sudo apt install ./orbit_x.y.z_amd64.deb`.
+
+L'appli n'est pas signée : Windows peut afficher « Windows a protégé votre ordinateur » → *Informations complémentaires* → *Exécuter quand même*.
 
 ### Mises à jour automatiques
 
-L'installeur Windows et l'AppImage Linux vérifient au lancement (puis toutes les 30 minutes) s'il existe une release plus récente sur GitHub. La nouvelle version se télécharge en arrière-plan, puis Orbit propose de redémarrer pour l'installer. Le zip portable et le `.deb` se mettent à jour à la main.
+L'installeur Windows et l'AppImage vérifient au lancement (puis toutes les 30 minutes) s'il existe une release plus récente. Elle se télécharge en arrière-plan, puis Orbit propose de redémarrer. Le zip portable et le `.deb` se mettent à jour à la main.
 
 Pour publier une mise à jour :
 
-1. Augmente `"version"` dans `desktop/package.json` (ex. `1.0.1`) et pousse sur `main`.
-2. Sur GitHub, crée une release avec le tag correspondant (`v1.0.1`). Le workflow construit et attache les fichiers, y compris les `latest*.yml` dont la mise à jour automatique a besoin.
+1. Augmente `"version"` dans `desktop/package.json` (ex. `1.1.1`) et pousse sur `main`.
+2. Sur GitHub, crée une release avec le tag correspondant (`v1.1.1`). Le workflow construit et attache les fichiers, y compris les `latest*.yml` dont la mise à jour automatique a besoin.
 
-Le numéro du tag doit correspondre à la version du `package.json`, sinon les applis installées ne verront pas la mise à jour.
+Le tag doit correspondre à la version du `package.json`, sinon les applis installées ne verront pas la mise à jour. Si besoin, le workflow se relance à la main : *Actions → Build desktop → Run workflow*, avec le tag de la release à compléter.
 
-Au premier lancement : adresse du serveur + code d'équipe, puis « Qui es-tu ? » → choisir son profil ou se créer avec sa classe.
+## 5. Utilisation
 
-## 4. Utilisation pendant la jam
+1. **Réglages → Projet** : nom, description, début, durée ou deadline, lien GitHub, webhook Discord.
+2. **Réglages → Phases** : les grandes étapes, avec leurs dates.
+3. **Réglages → Classes** : les rôles (Programmation, Graphisme, Développement, Tests…). Chaque membre en a une.
+4. Créer les tâches avec leur classe, leurs dates et leurs sous-tâches.
+5. Chacun ouvre **Mes tâches** : ses tâches, les tâches libres de sa classe (« Je prends »), et un bouton pour avancer le statut.
 
-1. **Réglages → Projet** : nom du jeu, thème, date et heure de début, durée (9 jours), repo.
-2. **Réglages → Phases** : découpage de la jam (par défaut prototype J1-2, production J3-6, polish J7-8, rendu J9).
-3. **Réglages → Classes** : les rôles (Programmation, Graphisme, Son & musique, Game & level design…). Chaque membre en a une.
-4. Créer les tâches avec leur classe, leurs jours de début/fin et leurs sous-tâches.
-5. Chacun ouvre **Mes tâches** : ses tâches à lui, les tâches libres de sa classe (« Je prends »), et un bouton pour avancer le statut.
+Vues : **Bord** (jour, temps restant, progression par phase et par classe, retards), **Tableau** (glisser-déposer), **Planning** (Gantt avec la ligne « maintenant »), **Équipe** (qui est chargé quand), **Activité** (commits et changements). Le planning et la grille d'équipe s'affichent par jour pour un projet d'un mois maximum, par semaine jusqu'à 5 mois, puis par tranches de 30 jours.
 
-Vues : **Bord** (jour, temps restant, progression par phase et par classe, retards), **Tableau** (glisser-déposer entre colonnes), **Planning** (Gantt sur les 9 jours avec la ligne « maintenant »), **Équipe** (grille membres × jours : qui est chargé quand), **Activité** (commits et changements).
+Une tâche est **en retard** quand sa date de fin est passée et qu'elle n'est pas terminée.
 
-Une tâche est **en retard** quand son jour de fin est passé et qu'elle n'est pas terminée.
-
-## 5. Développer / reconstruire
+## 6. Développer / reconstruire
 
 ```bash
 # serveur en local
-cd server && npm install && TEAM_CODE=test node server.js
+cd server && npm install && ADMIN_CODE=test node server.js
 
 # appli de bureau en mode dev (copie ../ui puis lance Electron)
 cd desktop && npm install && npm start
@@ -118,10 +129,18 @@ cd desktop && npm install && npm start
 # paquets
 npm run dist:linux          # AppImage + deb
 npm run dist:win            # zip portable (pas besoin de Windows)
-npm run dist:win-installer  # installeur .exe (à lancer sous Windows)
-npm run dist:win-ci         # installeur + zip, comme sur GitHub
+npm run dist:win-ci         # installeur + zip, comme sur GitHub (sous Windows)
 ```
 
-Le workflow `.github/workflows/build-desktop.yml` construit l'installeur Windows et les paquets Linux sur les machines de GitHub : pousse un tag (`git tag v1.0.1 && git push --tags`) et les fichiers apparaissent dans la release.
+### API
 
-Protocole : le client ouvre `wss://…/ws?code=TEAM_CODE`, reçoit l'état complet (`{type:"state"}`), et envoie des opérations (`task.put`, `task.del`, `member.put`, `member.del`, `class.put`, `class.del`, `project.put`). Le serveur valide, enregistre et rediffuse l'état à tous.
+| Route | Rôle |
+|---|---|
+| `GET /api/info` | État du serveur, création d'espaces possible ou non |
+| `POST /api/spaces` | Crée un espace : `{adminCode, name, template, start, end, days, repo}` → `{id, code}` |
+| `WS /ws?code=CODE` | Rejoint un espace : reçoit l'état complet (`{type:"state"}`) et envoie des opérations (`task.put`, `task.del`, `member.put`, `member.del`, `class.put`, `class.del`, `project.put`) |
+| `POST /github/webhook` | Webhook GitHub (`push`), routé vers les espaces dont le repo correspond |
+
+### Passage de la 1.0 à la 1.1
+
+Au premier démarrage, le serveur 1.1 transforme l'ancien `state.json` en espace. Si `TEAM_CODE` est encore défini dans le `.env`, il devient le code de cet espace ; sinon un code est généré et affiché dans les logs (`docker logs orbit`). Pense à ajouter `ADMIN_CODE` au `.env`.

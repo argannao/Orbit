@@ -1,7 +1,9 @@
-// Orbit — serveur de synchronisation d'équipe
-// - WebSocket temps réel (/ws) protégé par un code d'équipe
-// - Webhook GitHub (/github/webhook) : relie les commits aux tâches via "#12"
-// - Notifications Discord optionnelles
+// Orbit — serveur de synchronisation
+// - Plusieurs « espaces » (un par projet / équipe), chacun avec son code d'accès
+// - Création d'espace via POST /api/spaces, protégée par ADMIN_CODE
+// - WebSocket temps réel (/ws?code=CODE_ESPACE)
+// - Webhook GitHub (/github/webhook) : routé vers l'espace dont le repo correspond, relie les commits aux tâches via "#12"
+// - Notifications Discord par espace (optionnel)
 // - Sert aussi l'interface web (dossier ui/) pour un accès navigateur
 'use strict';
 const http = require('http');
@@ -11,52 +13,40 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 
 const PORT = +(process.env.PORT || 8787);
-const TEAM_CODE = process.env.TEAM_CODE || '';
+const ADMIN_CODE = process.env.ADMIN_CODE || process.env.TEAM_CODE || '';
 const GITHUB_SECRET = process.env.GITHUB_SECRET || '';
-const DISCORD_WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || '';
+const DISCORD_WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || ''; // repli si l'espace n'a pas le sien
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const UI_DIR = process.env.UI_DIR || path.join(__dirname, '..', 'ui');
-const DATA_FILE = path.join(DATA_DIR, 'state.json');
-const MAX_ACTIVITY = 400, MAX_COMMITS = 600;
+const SPACES_DIR = path.join(DATA_DIR, 'spaces');
+const MAX_ACTIVITY = 400, MAX_COMMITS = 600, MAX_SPACES = 200, MAX_DAYS = 730;
+const DAY = 864e5;
 
-if (!TEAM_CODE) console.warn('[orbit] ATTENTION : TEAM_CODE est vide, n\'importe qui peut se connecter.');
+if (!ADMIN_CODE) console.warn('[orbit] ADMIN_CODE est vide : la création d\'espaces est désactivée.');
+fs.mkdirSync(SPACES_DIR, { recursive: true });
 
-// ---------- État ----------
-function defaultState() {
-  const start = new Date(); start.setHours(18, 0, 0, 0);
-  return {
-    version: 1,
-    project: {
-      name: 'Notre jeu de jam', theme: '', start: start.toISOString(), days: 9, repo: '',
-      phases: [
-        { id: 'p1', name: 'Concept & prototype', from: 1, to: 2 },
-        { id: 'p2', name: 'Production', from: 3, to: 6 },
-        { id: 'p3', name: 'Contenu & polish', from: 7, to: 8 },
-        { id: 'p4', name: 'Build & rendu', from: 9, to: 9 },
-      ],
-    },
-    classes: [
-      { id: 'prog', name: 'Programmation', color: '#ff6a3d' },
-      { id: 'art', name: 'Graphisme', color: '#c5dcc8' },
-      { id: 'son', name: 'Son & musique', color: '#f2c14e' },
-      { id: 'gd', name: 'Game & level design', color: '#8fb3ff' },
-    ],
-    members: [], tasks: [], commits: [], activity: [], nextNum: 1,
-  };
-}
-let state;
-try { state = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); }
-catch { state = defaultState(); }
-fs.mkdirSync(DATA_DIR, { recursive: true });
-
-let saveTimer = null;
-function save() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    const tmp = DATA_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 1));
-    fs.renameSync(tmp, DATA_FILE);
-  }, 300);
+// ---------- Modèles ----------
+const TEMPLATES = {
+  jam: {
+    classes: [['prog', 'Programmation', '#ff6a3d'], ['art', 'Graphisme', '#c5dcc8'], ['son', 'Son & musique', '#f2c14e'], ['gd', 'Game & level design', '#8fb3ff']],
+    phases: [['Concept & prototype', 2], ['Production', 4], ['Contenu & polish', 2], ['Build & rendu', 1]],
+  },
+  logiciel: {
+    classes: [['dev', 'Développement', '#ff6a3d'], ['design', 'Design & UX', '#c5dcc8'], ['qa', 'Tests & qualité', '#f2c14e'], ['gestion', 'Gestion & doc', '#8fb3ff']],
+    phases: [['Cadrage', 15], ['Développement', 55], ['Tests', 20], ['Livraison', 10]],
+  },
+  vide: { classes: [['general', 'Général', '#c5dcc8']], phases: [] },
+};
+// Répartit les phases proportionnellement sur la durée, sans trou ni chevauchement
+function splitPhases(weights, days) {
+  const list = weights.slice(0, days), total = list.reduce((s, w) => s + w[1], 0);
+  let from = 1, acc = 0;
+  return list.map(([name, w], i) => {
+    acc += w;
+    const to = i === list.length - 1 ? days : Math.max(from, Math.min(days - (list.length - 1 - i), Math.round(days * acc / total)));
+    const ph = { id: 'p' + (i + 1), name, from, to };
+    from = to + 1; return ph;
+  });
 }
 
 // ---------- Validation ----------
@@ -66,14 +56,35 @@ const str = (v, n = 200) => (typeof v === 'string' ? v : '').slice(0, n);
 const int = (v, lo, hi, d) => { v = Math.round(+v); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; };
 const id = v => (typeof v === 'string' && /^[\w-]{1,40}$/.test(v) ? v : null);
 const color = v => (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v : '#c5dcc8');
+const repoUrl = v => { const m = String(v || '').trim().match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/); return m ? `https://github.com/${m[1]}/${m[2]}` : ''; };
+const discordUrl = v => (/^https:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(String(v || '').trim()) ? String(v).trim() : '');
+const isoDate = (v, d) => { const t = new Date(v); return isNaN(t) ? d : t.toISOString(); };
 
-function cleanTask(t, prev) {
-  const days = state.project.days;
+function cleanProject(p, prev) {
+  const start = isoDate(p.start, prev ? prev.start : new Date().toISOString());
+  const fallbackEnd = new Date(Date.parse(start) + DAY * 9).toISOString();
+  let end = isoDate(p.end, prev && prev.end ? prev.end : fallbackEnd);
+  if (Date.parse(end) <= Date.parse(start)) end = new Date(Date.parse(start) + DAY).toISOString();
+  // Le client calcule le nombre de jours calendaires dans son fuseau ; on borne et on contrôle la cohérence
+  const approx = Math.ceil((Date.parse(end) - Date.parse(start)) / DAY) + 1;
+  let days = int(p.days, 1, MAX_DAYS, approx);
+  if (Math.abs(days - approx) > 2) days = Math.min(MAX_DAYS, approx);
+  return {
+    name: str(p.name, 80).trim() || 'Projet', theme: str(p.theme, 160),
+    start, end, days, repo: repoUrl(p.repo), discord: discordUrl(p.discord),
+    phases: (Array.isArray(p.phases) ? p.phases : []).slice(0, 16).map(ph => {
+      const from = int(ph.from, 1, days, 1);
+      return { id: id(ph.id) || crypto.randomUUID().slice(0, 8), name: str(ph.name, 60) || 'Phase', from, to: int(ph.to, from, days, from) };
+    }),
+  };
+}
+function cleanTask(st, t, prev) {
+  const days = st.project.days;
   const startDay = int(t.startDay, 1, days, 1), endDay = int(t.endDay, startDay, days, startDay);
   return {
     id: id(t.id) || crypto.randomUUID().slice(0, 12),
-    num: prev ? prev.num : state.nextNum++,
-    title: str(t.title, 140) || 'Sans titre',
+    num: prev ? prev.num : st.nextNum++,
+    title: str(t.title, 140).trim() || 'Sans titre',
     notes: str(t.notes, 4000),
     classId: id(t.classId) || '',
     assignees: Array.isArray(t.assignees) ? t.assignees.map(id).filter(Boolean).slice(0, 12) : [],
@@ -86,72 +97,124 @@ function cleanTask(t, prev) {
     updated: Date.now(),
   };
 }
-function cleanMember(m) { return { id: id(m.id) || crypto.randomUUID().slice(0, 12), name: str(m.name, 40) || 'Anonyme', classId: id(m.classId) || '', color: color(m.color) }; }
-function cleanClass(c) { return { id: id(c.id) || crypto.randomUUID().slice(0, 8), name: str(c.name, 40) || 'Classe', color: color(c.color) }; }
-function cleanProject(p) {
-  const days = int(p.days, 1, 60, 9);
-  const start = new Date(p.start);
-  return {
-    name: str(p.name, 80) || 'Projet', theme: str(p.theme, 120),
-    start: isNaN(start) ? state.project.start : start.toISOString(), days,
-    repo: /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/.test(p.repo || '') ? p.repo.replace(/\/$/, '') : '',
-    phases: (Array.isArray(p.phases) ? p.phases : []).slice(0, 12).map(ph => {
-      const from = int(ph.from, 1, days, 1); return { id: id(ph.id) || crypto.randomUUID().slice(0, 8), name: str(ph.name, 60) || 'Phase', from, to: int(ph.to, from, days, from) };
-    }),
+const cleanMember = m => ({ id: id(m.id) || crypto.randomUUID().slice(0, 12), name: str(m.name, 40).trim() || 'Anonyme', classId: id(m.classId) || '', color: color(m.color) });
+const cleanClass = c => ({ id: id(c.id) || crypto.randomUUID().slice(0, 8), name: str(c.name, 40).trim() || 'Classe', color: color(c.color) });
+
+// ---------- Espaces : stockage ----------
+const spaces = new Map(); // id -> state
+const byCode = new Map(); // code -> id
+const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function newCode() {
+  let c;
+  do { const b = crypto.randomBytes(12); c = [0, 4, 8].map(o => Array.from(b.subarray(o, o + 4), x => ALPHA[x % 32]).join('')).join('-'); } while (byCode.has(c));
+  return c;
+}
+const fileOf = sid => path.join(SPACES_DIR, sid + '.json');
+const timers = new Map();
+function save(st) {
+  clearTimeout(timers.get(st.id));
+  timers.set(st.id, setTimeout(() => writeNow(st), 300));
+}
+function writeNow(st) {
+  timers.delete(st.id);
+  const tmp = fileOf(st.id) + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(st, null, 1));
+  fs.renameSync(tmp, fileOf(st.id));
+}
+function register(st) { st.code = String(st.code).toUpperCase(); spaces.set(st.id, st); byCode.set(st.code, st.id); }
+
+function normalize(st) {
+  // Compatibilité avec la v1.0 (pas de date de fin)
+  if (!st.project.end) st.project.end = new Date(Date.parse(st.project.start) + DAY * (st.project.days || 9)).toISOString();
+  if (!('discord' in st.project)) st.project.discord = '';
+  return st;
+}
+for (const f of fs.readdirSync(SPACES_DIR)) {
+  if (!f.endsWith('.json')) continue;
+  try { const st = normalize(JSON.parse(fs.readFileSync(path.join(SPACES_DIR, f), 'utf8'))); if (id(st.id) && st.code) register(st); }
+  catch (e) { console.warn('[orbit] espace illisible', f, e.message); }
+}
+// Migration : ancien fichier unique de la v1.0 → un espace dont le code est l'ancien TEAM_CODE
+const LEGACY = path.join(DATA_DIR, 'state.json');
+if (fs.existsSync(LEGACY)) {
+  try {
+    const st = normalize(JSON.parse(fs.readFileSync(LEGACY, 'utf8')));
+    st.id = crypto.randomUUID().slice(0, 12); const legacy = String(process.env.TEAM_CODE || '').trim().toUpperCase().replace(/\s+/g, '');
+    st.code = legacy && !byCode.has(legacy) ? legacy : newCode();
+    st.created = Date.now(); register(st); writeNow(st);
+    fs.renameSync(LEGACY, LEGACY + '.migre');
+    console.log(`[orbit] Ancien projet migré dans un espace. Code : ${st.code}`);
+  } catch (e) { console.warn('[orbit] migration impossible', e.message); }
+}
+
+function createSpace(body) {
+  const tpl = TEMPLATES[body.template] || TEMPLATES.vide;
+  const project = cleanProject(body);
+  const st = {
+    version: 2, id: crypto.randomUUID().slice(0, 12), code: newCode(), created: Date.now(),
+    project: { ...project, phases: splitPhases(tpl.phases, project.days) },
+    classes: tpl.classes.map(([cid, name, col]) => ({ id: cid, name, color: col })),
+    members: [], tasks: [], commits: [], activity: [], nextNum: 1,
   };
+  register(st); writeNow(st);
+  return st;
 }
 
 // ---------- Activité & Discord ----------
-function log(type, text, extra = {}) {
-  state.activity.unshift({ ts: Date.now(), type, text: str(text, 300), ...extra });
-  state.activity.length = Math.min(state.activity.length, MAX_ACTIVITY);
+function log(st, type, text, extra = {}) {
+  st.activity.unshift({ ts: Date.now(), type, text: str(text, 300), ...extra });
+  st.activity.length = Math.min(st.activity.length, MAX_ACTIVITY);
 }
-function discord(content) {
-  if (!DISCORD_WEBHOOK_URL) return;
-  fetch(DISCORD_WEBHOOK_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: content.slice(0, 1900), allowed_mentions: { parse: [] } }) })
+function discord(st, content) {
+  const url = st.project.discord || DISCORD_WEBHOOK_URL; if (!url) return;
+  fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: `Orbit · ${st.project.name}`.slice(0, 80), content: content.slice(0, 1900), allowed_mentions: { parse: [] } }) })
     .catch(e => console.warn('[discord]', e.message));
 }
 const STATUS_FR = { todo: 'À faire', doing: 'En cours', review: 'À vérifier', done: 'Terminé' };
-const memberName = mid => (state.members.find(m => m.id === mid) || {}).name || 'Quelqu\'un';
+const memberName = (st, mid) => (st.members.find(m => m.id === mid) || {}).name || 'Quelqu\'un';
 
 // ---------- Opérations client ----------
-function apply(op, actor) {
-  const who = memberName(actor);
+function apply(st, op, actor) {
+  const who = memberName(st, actor);
   switch (op.op) {
     case 'task.put': {
-      const prev = state.tasks.find(t => t.id === op.item.id);
-      const t = cleanTask(op.item, prev);
-      if (prev) Object.assign(prev, t); else state.tasks.push(t);
-      if (!prev) log('task', `${who} a créé #${t.num} ${t.title}`, { num: t.num });
-      else if (prev && op.prevStatus && op.prevStatus !== t.status) {
-        log('status', `${who} a passé #${t.num} ${t.title} en « ${STATUS_FR[t.status]} »`, { num: t.num, status: t.status });
-        if (t.status === 'done' || t.status === 'review') discord(`**${who}** a passé **#${t.num} ${t.title}** en *${STATUS_FR[t.status]}*`);
+      if (!op.item || typeof op.item !== 'object') return false;
+      const prev = st.tasks.find(t => t.id === op.item.id);
+      const t = cleanTask(st, op.item, prev);
+      if (prev) Object.assign(prev, t); else st.tasks.push(t);
+      if (!prev) log(st, 'task', `${who} a créé #${t.num} ${t.title}`, { num: t.num });
+      else if (op.prevStatus && op.prevStatus !== t.status) {
+        log(st, 'status', `${who} a passé #${t.num} ${t.title} en « ${STATUS_FR[t.status]} »`, { num: t.num, status: t.status });
+        if (t.status === 'done' || t.status === 'review') discord(st, `**${who}** a passé **#${t.num} ${t.title}** en *${STATUS_FR[t.status]}*`);
       }
       return true;
     }
     case 'task.del': {
-      const t = state.tasks.find(x => x.id === op.id); if (!t) return false;
-      state.tasks = state.tasks.filter(x => x.id !== op.id);
-      log('task', `${who} a supprimé #${t.num} ${t.title}`); return true;
+      const t = st.tasks.find(x => x.id === op.id); if (!t) return false;
+      st.tasks = st.tasks.filter(x => x.id !== op.id);
+      log(st, 'task', `${who} a supprimé #${t.num} ${t.title}`); return true;
     }
     case 'member.put': {
-      const m = cleanMember(op.item), i = state.members.findIndex(x => x.id === m.id);
-      if (i < 0) { state.members.push(m); log('team', `${m.name} a rejoint l'équipe`); } else state.members[i] = m;
+      if (!op.item || typeof op.item !== 'object') return false;
+      const m = cleanMember(op.item), i = st.members.findIndex(x => x.id === m.id);
+      if (i < 0) { if (st.members.length >= 100) return false; st.members.push(m); log(st, 'team', `${m.name} a rejoint l'équipe`); } else st.members[i] = m;
       return true;
     }
     case 'member.del':
-      state.members = state.members.filter(m => m.id !== op.id);
-      state.tasks.forEach(t => { t.assignees = t.assignees.filter(a => a !== op.id); });
+      st.members = st.members.filter(m => m.id !== op.id);
+      st.tasks.forEach(t => { t.assignees = t.assignees.filter(a => a !== op.id); });
       return true;
     case 'class.put': {
-      const c = cleanClass(op.item), i = state.classes.findIndex(x => x.id === c.id);
-      if (i < 0) state.classes.push(c); else state.classes[i] = c; return true;
+      if (!op.item || typeof op.item !== 'object') return false;
+      const c = cleanClass(op.item), i = st.classes.findIndex(x => x.id === c.id);
+      if (i < 0) { if (st.classes.length >= 30) return false; st.classes.push(c); } else st.classes[i] = c; return true;
     }
     case 'class.del':
-      state.classes = state.classes.filter(c => c.id !== op.id); return true;
+      st.classes = st.classes.filter(c => c.id !== op.id); return true;
     case 'project.put':
-      state.project = cleanProject(op.item);
-      state.tasks.forEach(t => { t.endDay = Math.min(t.endDay, state.project.days); t.startDay = Math.min(t.startDay, t.endDay); });
+      if (!op.item || typeof op.item !== 'object') return false;
+      st.project = cleanProject(op.item, st.project);
+      st.tasks.forEach(t => { t.endDay = Math.min(t.endDay, st.project.days); t.startDay = Math.min(t.startDay, t.endDay); });
       return true;
     default: return false;
   }
@@ -159,35 +222,42 @@ function apply(op, actor) {
 
 // ---------- GitHub ----------
 const CLOSE_RE = /\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|termine|terminé|finit|fini)\s+#(\d+)/gi;
-function handlePush(payload) {
-  const repo = payload.repository && payload.repository.full_name;
+function spacesForRepo(payload) {
+  const full = String(payload.repository && payload.repository.full_name || '').toLowerCase();
+  if (!full) return [];
+  return [...spaces.values()].filter(st => st.project.repo && st.project.repo.toLowerCase().endsWith('/' + full));
+}
+function handlePush(st, payload) {
   const branch = String(payload.ref || '').replace('refs/heads/', '');
+  if (String(payload.ref || '').startsWith('refs/tags/')) return 0;
+  const repo = payload.repository && payload.repository.full_name;
   const commits = Array.isArray(payload.commits) ? payload.commits : [];
-  let linked = 0;
+  let linked = 0, added = 0;
   for (const c of commits.slice(0, 50)) {
-    const sha = str(c.id, 40); if (!sha || state.commits.some(x => x.sha === sha)) continue;
+    const sha = str(c.id, 40); if (!sha || st.commits.some(x => x.sha === sha)) continue;
+    added++;
     const msg = str(c.message, 500);
     const nums = [...new Set([...msg.matchAll(/#(\d+)/g)].map(m => +m[1]))];
     const closes = new Set([...msg.matchAll(CLOSE_RE)].map(m => +m[1]));
     const files = [...(c.added || []), ...(c.modified || []), ...(c.removed || [])].slice(0, 40).map(f => str(f, 200));
     const author = str((c.author && (c.author.username || c.author.name)) || 'inconnu', 60);
     const url = /^https:\/\/github\.com\//.test(c.url || '') ? c.url : '';
-    state.commits.unshift({ sha, msg, author, url, ts: Date.parse(c.timestamp) || Date.now(), branch: str(branch, 100), repo: str(repo, 120), files, tasks: nums });
+    st.commits.unshift({ sha, msg, author, url, ts: Date.parse(c.timestamp) || Date.now(), branch: str(branch, 100), repo: str(repo, 120), files, tasks: nums });
     for (const n of nums) {
-      const t = state.tasks.find(x => x.num === n); if (!t) continue;
+      const t = st.tasks.find(x => x.num === n); if (!t) continue;
       linked++;
       t.commits = [sha, ...(t.commits || []).filter(s => s !== sha)].slice(0, 50);
       if (closes.has(n) && t.status !== 'done' && t.status !== 'review') {
         t.status = 'review'; t.updated = Date.now();
-        log('status', `Commit de ${author} : #${t.num} ${t.title} passe en « À vérifier »`, { num: n, status: 'review' });
-        discord(`Commit de **${author}** : **#${t.num} ${t.title}** passe en *À vérifier*`);
+        log(st, 'status', `Commit de ${author} : #${t.num} ${t.title} passe en « À vérifier »`, { num: n, status: 'review' });
+        discord(st, `Commit de **${author}** : **#${t.num} ${t.title}** passe en *À vérifier*`);
       }
     }
-    log('commit', `${author} a poussé sur ${branch} : ${msg.split('\n')[0]}`, { sha, nums });
+    log(st, 'commit', `${author} a poussé sur ${branch} : ${msg.split('\n')[0]}`, { sha, nums });
   }
-  state.commits.length = Math.min(state.commits.length, MAX_COMMITS);
-  if (commits.length) discord(`**${commits.length}** commit(s) poussé(s) sur \`${branch}\`${linked ? ` — ${linked} lien(s) vers des tâches` : ''}`);
-  return commits.length;
+  st.commits.length = Math.min(st.commits.length, MAX_COMMITS);
+  if (added) discord(st, `**${added}** commit(s) poussé(s) sur \`${branch}\`${linked ? `, ${linked} lien(s) vers des tâches` : ''}`);
+  return added;
 }
 function verifySig(raw, sig) {
   if (!GITHUB_SECRET) return true;
@@ -198,28 +268,64 @@ function verifySig(raw, sig) {
 }
 
 // ---------- HTTP ----------
+function readBody(req, max, cb) {
+  const chunks = []; let size = 0, done = false;
+  req.on('data', c => { size += c.length; if (size > max) { done = true; req.destroy(); } else chunks.push(c); });
+  req.on('end', () => { if (!done) cb(Buffer.concat(chunks)); });
+}
+function json(res, code, obj) {
+  res.writeHead(code, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
+  res.end(JSON.stringify(obj));
+}
+const safeEq = (a, b) => typeof a === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+let lastFail = 0;
+
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
-  if (req.method === 'GET' && url.pathname === '/health') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ok: true, app: 'orbit' })); }
+  // CORS pour l'API : l'appli de bureau tourne depuis file://
+  if (req.method === 'OPTIONS' && url.pathname.startsWith('/api/')) {
+    res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '600' });
+    return res.end();
+  }
+  if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/api/info'))
+    return json(res, 200, { ok: true, app: 'orbit', version: 2, canCreate: !!ADMIN_CODE });
+
+  if (req.method === 'POST' && url.pathname === '/api/spaces') {
+    return readBody(req, 64 * 1024, raw => {
+      let body; try { body = JSON.parse(raw.toString('utf8')); } catch { return json(res, 400, { error: 'Requête invalide.' }); }
+      if (!ADMIN_CODE) return json(res, 403, { error: 'La création d\'espaces est désactivée sur ce serveur (ADMIN_CODE non défini).' });
+      // Ralentit les essais de code à la chaîne
+      if (Date.now() - lastFail < 1500) return json(res, 429, { error: 'Trop d\'essais, patiente quelques secondes.' });
+      if (!safeEq(body.adminCode, ADMIN_CODE)) { lastFail = Date.now(); return json(res, 403, { error: 'Code administrateur incorrect.' }); }
+      if (spaces.size >= MAX_SPACES) return json(res, 507, { error: 'Nombre maximal d\'espaces atteint sur ce serveur.' });
+      const st = createSpace(body);
+      console.log(`[orbit] Espace créé : ${st.project.name} (${st.id})`);
+      return json(res, 201, { id: st.id, code: st.code, name: st.project.name, webhook: '/github/webhook' });
+    });
+  }
+
   if (req.method === 'POST' && url.pathname === '/github/webhook') {
-    const chunks = []; let size = 0;
-    req.on('data', c => { size += c.length; if (size > 5e6) req.destroy(); else chunks.push(c); });
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks);
+    return readBody(req, 5e6, raw => {
       if (!verifySig(raw, req.headers['x-hub-signature-256'])) { res.writeHead(401); return res.end('bad signature'); }
       const ev = req.headers['x-github-event'];
       let body;
       try {
         const txt = raw.toString('utf8');
         // GitHub envoie du JSON ou du form-urlencoded (payload=...) selon le réglage du webhook
-        body = String(req.headers['content-type'] || '').includes('urlencoded') ? JSON.parse(new URLSearchParams(txt).get('payload')) : JSON.parse(txt);
+        const form = String(req.headers['content-type'] || '').includes('urlencoded') && new URLSearchParams(txt).get('payload');
+        body = JSON.parse(form || txt);
       } catch { res.writeHead(400); return res.end('bad json'); }
+      if (!body || typeof body !== 'object') { res.writeHead(400); return res.end('bad payload'); }
       if (ev === 'ping') { res.writeHead(200); return res.end('pong'); }
-      if (ev === 'push') { const n = handlePush(body); save(); broadcast(); res.writeHead(200); return res.end(`ok ${n}`); }
-      res.writeHead(200); res.end('ignored');
+      if (ev !== 'push') { res.writeHead(200); return res.end('ignored'); }
+      try {
+        const targets = spacesForRepo(body);
+        let n = 0;
+        for (const st of targets) { n += handlePush(st, body); save(st); broadcast(st); }
+        res.writeHead(200); res.end(targets.length ? `ok ${n}` : 'aucun espace lié à ce repo');
+      } catch (e) { console.warn('[webhook]', e.message); res.writeHead(500); res.end('erreur'); }
     });
-    return;
   }
   if (req.method !== 'GET') { res.writeHead(405); return res.end(); }
   let p = path.normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '');
@@ -237,28 +343,32 @@ const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 server.on('upgrade', (req, sock, head) => {
   const url = new URL(req.url, 'http://x');
   if (url.pathname !== '/ws') return sock.destroy();
-  const code = url.searchParams.get('code') || '';
-  const ok = !TEAM_CODE || (code.length === TEAM_CODE.length && crypto.timingSafeEqual(Buffer.from(code), Buffer.from(TEAM_CODE)));
-  if (!ok) { sock.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return sock.destroy(); }
-  wss.handleUpgrade(req, sock, head, ws => wss.emit('connection', ws));
+  const code = String(url.searchParams.get('code') || '').trim().toUpperCase();
+  const sid = byCode.get(code);
+  if (!sid) { sock.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return sock.destroy(); }
+  wss.handleUpgrade(req, sock, head, ws => { ws.spaceId = sid; wss.emit('connection', ws); });
 });
-function broadcast() {
-  const msg = JSON.stringify({ type: 'state', state, online: wss.clients.size });
-  for (const c of wss.clients) if (c.readyState === 1) c.send(msg);
+const clientsOf = st => [...wss.clients].filter(c => c.spaceId === st.id);
+function broadcast(st) {
+  const list = clientsOf(st);
+  const msg = JSON.stringify({ type: 'state', state: st, online: list.length });
+  for (const c of list) if (c.readyState === 1) c.send(msg);
 }
 wss.on('connection', ws => {
+  const st = spaces.get(ws.spaceId); if (!st) return ws.close();
   ws.isAlive = true; ws.on('pong', () => { ws.isAlive = true; });
-  ws.send(JSON.stringify({ type: 'state', state, online: wss.clients.size }));
-  broadcast();
+  broadcast(st);
   ws.on('message', raw => {
     let msg; try { msg = JSON.parse(raw); } catch { return; }
     if (!msg || typeof msg.op !== 'string') return;
-    try { if (apply(msg, id(msg.actor))) { save(); broadcast(); } }
+    try { if (apply(st, msg, id(msg.actor))) { save(st); broadcast(st); } }
     catch (e) { console.warn('[op]', e.message); ws.send(JSON.stringify({ type: 'error', message: 'Opération refusée' })); }
   });
-  ws.on('close', broadcast);
+  ws.on('close', () => broadcast(st));
 });
 setInterval(() => { for (const ws of wss.clients) { if (!ws.isAlive) ws.terminate(); else { ws.isAlive = false; ws.ping(); } } }, 30000);
 
-server.listen(PORT, () => console.log(`[orbit] Orbit en écoute sur :${PORT}`));
-process.on('SIGTERM', () => { clearTimeout(saveTimer); fs.writeFileSync(DATA_FILE, JSON.stringify(state, null, 1)); process.exit(0); });
+process.on('uncaughtException', e => console.error('[orbit] erreur inattendue', e));
+server.listen(PORT, () => console.log(`[orbit] Orbit en écoute sur :${PORT} — ${spaces.size} espace(s)`));
+function flush() { for (const [sid] of timers) { const st = spaces.get(sid); if (st) writeNow(st); } process.exit(0); }
+process.on('SIGTERM', flush); process.on('SIGINT', flush);

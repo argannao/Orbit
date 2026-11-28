@@ -239,3 +239,35 @@ textarea{min-height:80px;resize:vertical}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 .hero p.mono{font-size:11px;font-weight:500;color:var(--mute)}
 .feed a,.commits a{text-decoration:none}.feed a{color:inherit}.feed a:hover,.commits a:hover{text-decoration:underline;color:var(--sage)}
+
+/* ---------- Connexion : rejoindre / créer ---------- */
+.connect{overflow:auto;align-items:start;padding-block:40px}
+.connect-card{width:min(560px,100%);margin:auto}
+.ctabs{display:flex;gap:0;margin:16px 0 4px;border:2px solid var(--dark)}
+.ctabs button{flex:1;background:none;border:0;padding:10px 8px;font-weight:650;color:var(--dark);min-height:42px}
+.ctabs button[aria-selected=true]{background:var(--dark);color:var(--sage)}
+.connect h1{margin-top:18px}
+.connect select{background:#fff;color:var(--dark);border-color:var(--dark)}
+.cg3{display:grid;grid-template-columns:1fr 110px 1fr;gap:0 10px}
+.opt{text-transform:none;font-family:Archivo,sans-serif;font-size:12px;opacity:.75}
+.code-in{font-family:JBMono,monospace;letter-spacing:.08em;text-transform:uppercase}
+.recent{display:grid;gap:6px;margin-bottom:6px}
+.recent:empty{display:none}
+.recent button{display:flex;justify-content:space-between;align-items:center;gap:10px;background:rgba(0,0,0,.06);border:1px solid var(--dark);border-radius:var(--r);padding:10px 12px;color:var(--dark);text-align:left}
+.recent button:hover{background:rgba(0,0,0,.12)}
+.recent b{font-weight:700}.recent span{font:500 11px JBMono,monospace;opacity:.7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lead{font-weight:600;margin:18px 0 10px}
+.code-box{display:flex;gap:10px;align-items:center;background:var(--dark);color:var(--sage);padding:14px 16px;border-radius:var(--r)}
+.code-box code{flex:1;font:500 24px JBMono,monospace;letter-spacing:.08em}
+.ghost-dark{background:none;border:1px solid var(--sage);color:var(--sage);border-radius:var(--r);padding:6px 12px;font-weight:600}
+.hint-dark{font-size:13px;margin:10px 0 0;color:#2d3a2f}
+.codeline{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.codeline code{font:500 18px JBMono,monospace;color:var(--sage);letter-spacing:.06em;background:var(--deep);padding:6px 10px;border-radius:var(--r)}
+@media(max-width:600px){.cg3{grid-template-columns:1fr}}
+.heat-wrap{overflow-x:auto;padding-bottom:4px}
+/* Grilles « un jour par colonne » : pas d'espacement entre colonnes (sinon 180 colonnes débordent) */
+.ph-head,.ph-blocks{gap:0}
+.ph-head div{margin-right:10px}
+.ph-block{margin-right:8px}
+.ph-days span,.g-days .g-track span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-inline:2px}
+.connect-card{width:min(640px,100%)}

@@ -7,27 +7,46 @@ const PALETTE = ['#ff6a3d', '#c5dcc8', '#f2c14e', '#8fb3ff', '#e58fd0', '#7fd6c2
 const DAY = 864e5;
 
 let S = null, ws = null, online = 0, connected = false, retry = 0, retryTimer = null;
-let view = 'bord', fClass = '', dragId = null;
+let view = 'bord', fClass = '', dragId = null, pendingSpace = null;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const LS = { get: k => { try { return localStorage.getItem('orbit.' + k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem('orbit.' + k) : localStorage.setItem('orbit.' + k, v); } catch {} } };
 const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const safeUrl = u => (/^https:\/\//.test(u || '') ? u : '');
 function toast(m) { const t = $('toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 3000); }
+async function copy(text) { try { await navigator.clipboard.writeText(text); toast('Copié'); } catch { toast('Copie impossible, sélectionne le texte à la main.'); } }
+
+// ---------- Dates ----------
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const localInput = d => `${ymd(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const calDiff = (a, b) => Math.round((Date.UTC(b.getFullYear(), b.getMonth(), b.getDate()) - Date.UTC(a.getFullYear(), a.getMonth(), a.getDate())) / DAY);
+const spanDays = (start, end) => Math.max(1, calDiff(start, end) + 1); // jours calendaires couverts, bornes incluses
+const fmtDate = d => d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
 
 // ---------- Connexion ----------
-const me = () => LS.get('me');
+const code = () => LS.get('code') || '';
+const me = () => LS.get('me.' + code());
+const setMe = v => LS.set('me.' + code(), v);
 function serverUrl() { return LS.get('url') || (location.protocol.startsWith('http') ? location.origin : ''); }
+function normUrl(u) { u = String(u || '').trim(); if (!/^https?:\/\//.test(u)) u = 'http://' + u; const x = new URL(u); return x.origin + x.pathname.replace(/\/$/, ''); }
+const normCode = c => String(c || '').trim().toUpperCase().replace(/\s+/g, '');
 function wsUrl() {
   const u = new URL(serverUrl());
   u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
   u.pathname = u.pathname.replace(/\/$/, '') + '/ws';
-  u.search = '?code=' + encodeURIComponent(LS.get('code') || '');
+  u.search = '?code=' + encodeURIComponent(code());
   return u.toString();
+}
+function recent() { try { return JSON.parse(LS.get('recent') || '[]').filter(r => r && r.url && r.code); } catch { return []; } }
+function remember(url, c, name) {
+  const list = recent().filter(r => !(r.url === url && r.code === c));
+  list.unshift({ url, code: c, name: name || (recent().find(r => r.url === url && r.code === c) || {}).name || '' });
+  LS.set('recent', JSON.stringify(list.slice(0, 8)));
 }
 function connect() {
   clearTimeout(retryTimer);
-  if (!serverUrl()) return showConnect();
+  if (!serverUrl() || !code()) return showConnect();
   let opened = false;
   try { ws = new WebSocket(wsUrl()); } catch { return showConnect('Adresse invalide.'); }
   ws.onopen = () => { opened = true; retry = 0; connected = true; $('connect').hidden = true; setConn(); };
@@ -38,11 +57,12 @@ function connect() {
   };
   ws.onclose = () => {
     connected = false; setConn();
-    if (!opened && !S) return showConnect('Connexion refusée : vérifie l\'adresse et le code d\'équipe.');
+    if (!opened && !S) return showConnect('Connexion refusée : vérifie l\'adresse du serveur et le code de l\'espace.');
     retryTimer = setTimeout(connect, Math.min(15000, 1000 * 2 ** retry++));
     render();
   };
 }
+function disconnect() { if (ws) { ws.onclose = null; ws.close(); } ws = null; S = null; connected = false; clearTimeout(retryTimer); }
 function send(op) {
   if (!connected) { toast('Hors ligne : modification non envoyée.'); return false; }
   ws.send(JSON.stringify({ ...op, actor: me() })); return true;
@@ -51,29 +71,116 @@ function setConn() {
   const c = $('conn'); c.classList.toggle('ok', connected);
   c.querySelector('span').textContent = connected ? `En ligne · ${online} connecté${online > 1 ? 's' : ''}` : 'Reconnexion…';
 }
-function showConnect(err) {
-  $('connect').hidden = false; $('cErr').textContent = err || '';
-  $('cUrl').value = serverUrl(); $('cCode').value = LS.get('code') || '';
-}
-$('connectForm').addEventListener('submit', e => {
-  e.preventDefault();
-  let u = $('cUrl').value.trim(); if (!/^https?:\/\//.test(u)) u = 'http://' + u;
-  try { new URL(u); } catch { $('cErr').textContent = 'Adresse invalide.'; return; }
-  LS.set('url', u.replace(/\/$/, '')); LS.set('code', $('cCode').value);
-  S = null; $('cErr').textContent = 'Connexion…'; if (ws) { ws.onclose = null; ws.close(); } connect();
-});
 function afterState() {
   setConn();
-  if (!S.members.find(m => m.id === me())) { LS.set('me', null); if (!$('ov').classList.contains('on')) pickMe(); }
+  remember(serverUrl(), code(), S.project.name);
+  if (!S.members.find(m => m.id === me())) { setMe(null); if (!$('ov').classList.contains('on')) pickMe(); }
   render();
 }
 
+// ---------- Écran de connexion / création ----------
+function showConnect(err, tab = 'join') {
+  $('connect').hidden = false;
+  ctab(tab);
+  $('cErr').textContent = err || '';
+  $('cUrl').value = serverUrl(); $('cCode').value = code();
+  if (!$('nUrl').value) $('nUrl').value = serverUrl();
+  if (!$('nStart').value) { const d = new Date(); d.setMinutes(0, 0, 0); d.setHours(d.getHours() + 1); $('nStart').value = localInput(d); syncEnd(); }
+  drawRecent();
+}
+function ctab(t) {
+  document.querySelectorAll('[data-ctab]').forEach(b => b.setAttribute('aria-selected', b.dataset.ctab === t));
+  $('paneJoin').hidden = t !== 'join'; $('paneCreate').hidden = t !== 'create';
+}
+function drawRecent() {
+  const list = recent();
+  $('recent').innerHTML = list.length ? `<label>Espaces récents</label>${list.map((r, i) => `<button type="button" data-recent="${i}"><b>${esc(r.name || 'Espace')}</b><span>${esc(r.url.replace(/^https?:\/\//, ''))} · ${esc(r.code)}</span></button>`).join('')}` : '';
+}
+// Début + durée ↔ deadline restent cohérents
+function syncEnd() {
+  const s = new Date($('nStart').value), n = Math.max(1, +$('nDays').value || 1);
+  if (isNaN(s)) return;
+  const e = new Date(s); e.setDate(e.getDate() + n - 1); e.setHours(23, 59, 0, 0);
+  $('nEnd').value = localInput(e);
+}
+function syncDays() {
+  const s = new Date($('nStart').value), e = new Date($('nEnd').value);
+  if (isNaN(s) || isNaN(e)) return;
+  $('nDays').value = spanDays(s, e);
+}
+$('nStart').addEventListener('change', syncEnd);
+$('nDays').addEventListener('input', syncEnd);
+$('nEnd').addEventListener('change', syncDays);
+document.querySelectorAll('[data-ctab]').forEach(b => b.addEventListener('click', () => { ctab(b.dataset.ctab); }));
+$('recent').addEventListener('click', e => {
+  const b = e.target.closest('[data-recent]'); if (!b) return;
+  const r = recent()[+b.dataset.recent]; if (!r) return;
+  LS.set('url', r.url); LS.set('code', r.code); $('cErr').textContent = 'Connexion…'; disconnect(); connect();
+});
+$('connectForm').addEventListener('submit', e => {
+  e.preventDefault();
+  let u; try { u = normUrl($('cUrl').value); } catch { $('cErr').textContent = 'Adresse invalide.'; return; }
+  LS.set('url', u); LS.set('code', normCode($('cCode').value));
+  $('cErr').textContent = 'Connexion…'; disconnect(); connect();
+});
+$('createForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const err = $('nErr'); err.textContent = '';
+  let u; try { u = normUrl($('nUrl').value); } catch { err.textContent = 'Adresse du serveur invalide.'; return; }
+  const s = new Date($('nStart').value), en = new Date($('nEnd').value);
+  if (isNaN(s) || isNaN(en) || en <= s) { err.textContent = 'La deadline doit être après le début.'; return; }
+  const repo = $('nRepo').value.trim();
+  if (repo && !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/.test(repo)) { err.textContent = 'Le lien GitHub doit ressembler à https://github.com/compte/projet'; return; }
+  const btn = e.submitter; if (btn) btn.disabled = true;
+  err.textContent = 'Création…';
+  try {
+    const r = await fetch(u + '/api/spaces', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+      adminCode: $('nAdmin').value, name: $('nName').value.trim(), template: $('nTpl').value,
+      start: s.toISOString(), end: en.toISOString(), days: spanDays(s, en), repo,
+    }) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { err.textContent = data.error || `Le serveur a refusé (${r.status}).`; return; }
+    err.textContent = '';
+    pendingSpace = { url: u, code: data.code };
+    remember(u, data.code, data.name);
+    $('createForm').hidden = true; $('created').hidden = false;
+    $('newCode').textContent = data.code;
+    $('createdHint').textContent = repo ? `Pour relier les commits, ajoute un webhook sur ${repo} vers ${u}/github/webhook (détails dans Réglages → Projet).` : 'Tu pourras ajouter le lien GitHub plus tard dans Réglages → Projet.';
+  } catch { err.textContent = 'Serveur injoignable : vérifie l\'adresse (et qu\'il est bien à jour).'; }
+  finally { if (btn) btn.disabled = false; }
+});
+$('copyCode').addEventListener('click', () => copy($('newCode').textContent));
+$('enterSpace').addEventListener('click', () => {
+  if (!pendingSpace) return;
+  LS.set('url', pendingSpace.url); LS.set('code', pendingSpace.code);
+  $('createForm').hidden = false; $('created').hidden = true; $('createForm').reset(); $('nStart').value = ''; pendingSpace = null;
+  disconnect(); view = 'bord'; connect();
+});
+
 // ---------- Calculs ----------
 const P = () => S.project;
-const startTs = () => new Date(P().start).getTime();
-const today = () => Math.floor((Date.now() - startTs()) / DAY) + 1; // jour courant (peut être <1 ou >days)
-const dayDate = n => new Date(startTs() + (n - 1) * DAY);
+const startDate = () => new Date(P().start);
+const startTs = () => startDate().getTime();
+const endTs = () => new Date(P().end).getTime();
+const today = () => calDiff(startDate(), new Date()) + 1; // jour courant (peut être <1 ou >days)
+const dayDate = n => { const s = startDate(); return new Date(s.getFullYear(), s.getMonth(), s.getDate() + n - 1); };
 const fmtDay = n => dayDate(n).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' });
+const dayToInput = n => ymd(dayDate(n));
+const inputToDay = v => { const [y, m, d] = String(v).split('-').map(Number); if (!y) return 1; return Math.min(P().days, Math.max(1, calDiff(startDate(), new Date(y, m - 1, d)) + 1)); };
+// Échelle du planning : jours pour un projet court, semaines ou mois pour un projet long
+const unit = () => P().days <= 31 ? 1 : P().days <= 150 ? 7 : 30;
+const unitCount = () => Math.ceil(P().days / unit());
+const unitStart = u => u * unit() + 1;
+const unitEnd = u => Math.min(P().days, (u + 1) * unit());
+function unitLabel(u) {
+  const U = unit(), n = unitStart(u);
+  if (U === 1) return `J${n}`;
+  if (U === 7) return `S${u + 1} · ${fmtDate(dayDate(n))}`;
+  return `Dès le ${fmtDate(dayDate(n))}`;
+}
+const unitShort = u => unit() === 1 ? `J${unitStart(u)}` : unit() === 7 ? `S${u + 1}` : fmtDate(dayDate(unitStart(u)));
+const curUnit = () => { const d = today(); return d >= 1 && d <= P().days ? Math.floor((d - 1) / unit()) : -1; };
+const fmtRange = t => unit() === 1 ? `J${t.startDay}${t.endDay !== t.startDay ? '→' + t.endDay : ''}` : `${fmtDate(dayDate(t.startDay))}${t.endDay !== t.startDay ? ' → ' + fmtDate(dayDate(t.endDay)) : ''}`;
 const cls = id => S && S.classes.find(c => c.id === id);
 const mem = id => S && S.members.find(m => m.id === id);
 function prog(t) { if (t.status === 'done') return 100; const c = t.checklist || []; if (c.length) return Math.round(100 * c.filter(x => x.done).length / c.length); return COLS.find(x => x[0] === t.status)[2]; }
@@ -83,9 +190,11 @@ const ini = n => String(n || '?').trim().split(/\s+/).map(w => w[0]).join('').sl
 const av = m => m ? `<span class="av" style="background:${esc(m.color)}" title="${esc(m.name)}">${esc(ini(m.name))}</span>` : '';
 const ctag = c => c ? `<span class="tag"><i style="background:${esc(c.color)}"></i>${esc(c.name)}</span>` : '<span class="tag">Sans classe</span>';
 function fmtLeft(ms) { if (ms <= 0) return '00h'; const d = Math.floor(ms / DAY), h = Math.floor(ms % DAY / 36e5), m = Math.floor(ms % 36e5 / 6e4); return d ? `${d}j ${String(h).padStart(2, '0')}h` : `${h}h ${String(m).padStart(2, '0')}`; }
-const endTs = () => startTs() + P().days * DAY;
 const curPhase = () => P().phases.find(p => today() >= p.from && today() <= p.to);
 const relTime = ts => { const s = (Date.now() - ts) / 1e3; return s < 60 ? 'à l\'inst.' : s < 3600 ? Math.floor(s / 60) + ' min' : s < 86400 ? Math.floor(s / 3600) + ' h' : Math.floor(s / 86400) + ' j'; };
+// Colonnes d'une grille : un « jour » par colonne, les en-têtes couvrent une unité
+const dayGrid = () => `grid-template-columns:repeat(${P().days},minmax(0,1fr))`;
+const unitCols = u => `grid-column:${unitStart(u)}/${unitEnd(u) + 1}`;
 
 // ---------- Rendu ----------
 function render() {
@@ -103,37 +212,41 @@ function render() {
 }
 function tick() {
   if (!S) return;
-  const now = new Date();
-  $('clock').textContent = now.toLocaleString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).toUpperCase();
+  $('clock').textContent = new Date().toLocaleString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).toUpperCase();
   const el = $('leftVal'); if (el) el.textContent = Date.now() < startTs() ? 'J-' + fmtLeft(startTs() - Date.now()) : fmtLeft(endTs() - Date.now());
 }
 setInterval(tick, 20000);
+
+function unitHeader(cls = '') {
+  const cu = curUnit();
+  return Array.from({ length: unitCount() }, (_, u) => `<span class="${u === cu ? 'today' : ''} ${cls}" style="${unitCols(u)}">${esc(unit() === 1 ? String(u + 1).padStart(2, '0') : unitShort(u))}</span>`).join('');
+}
 
 function vBord() {
   const ts = S.tasks, d = today(), days = P().days, done = ts.filter(t => t.status === 'done').length, late = ts.filter(isLate);
   const pc = pct(ts), before = Date.now() < startTs(), cp = curPhase();
   const dayLbl = before ? 'Avant' : d > days ? 'Fini' : `J${d}`;
-  const grid = `grid-template-columns:repeat(${days},minmax(0,1fr))`;
   const phases = P().phases;
   const phTasks = ph => ts.filter(t => t.startDay <= ph.to && t.endDay >= ph.from);
+  const dateFmt = { day: 'numeric', month: 'long', year: 'numeric' };
   return `
   <div class="hero">
-    <div><p class="mono" style="margin-bottom:10px">Tableau de bord de mission · ${esc(dayDate(1).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }))}</p>
-      <h1>${esc(P().name)}</h1><p>${esc(P().theme || (cp ? cp.name : 'Game jam'))}</p></div>
+    <div><p class="mono" style="margin-bottom:10px">Tableau de bord · ${esc(startDate().toLocaleDateString('fr-FR', dateFmt))} → ${esc(new Date(endTs()).toLocaleDateString('fr-FR', dateFmt))}</p>
+      <h1>${esc(P().name)}</h1><p>${esc(P().theme || (cp ? cp.name : 'Projet'))}</p></div>
     <div class="big">${pc}<sup>%</sup><small>Progression globale</small></div>
   </div>
   <div class="tiles">
     <div class="tile hot"><span class="mono">Jour</span><b>${dayLbl}<span style="font-size:18px"> / ${days}</span></b><span class="mono"><span>${esc(cp ? cp.name : '—')}</span><span>PHASE</span></span></div>
-    <div class="tile"><span class="mono">${before ? 'Avant le départ' : 'Temps restant'}</span><b id="leftVal">—</b><span class="mono"><span>Rendu ${esc(new Date(endTs()).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</span></span></div>
+    <div class="tile"><span class="mono">${before ? 'Avant le départ' : 'Temps restant'}</span><b id="leftVal">—</b><span class="mono"><span>Deadline ${esc(new Date(endTs()).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</span></span></div>
     <div class="tile sage"><span class="mono">Tâches terminées</span><b>${done}<span style="font-size:18px"> / ${ts.length}</span></b><span class="mono"><span>${ts.filter(t => t.status === 'doing').length} en cours</span><span>${ts.filter(t => t.status === 'review').length} à vérifier</span></span></div>
     <div class="tile"><span class="mono">En retard</span><b style="color:${late.length ? 'var(--orange)' : 'inherit'}">${late.length}</b><span class="mono"><span>${S.members.length} membres</span><span>${online} en ligne</span></span></div>
   </div>
-  <div class="section-h"><h2>Phases</h2><span class="mono">${days} jours</span></div>
-  <div class="phases">
-    <div class="ph-head" style="${grid}">${phases.map(p => `<div class="${p === cp ? 'cur' : ''}" style="grid-column:${p.from}/${p.to + 1}">${esc(p.name)}</div>`).join('')}</div>
-    <div class="ph-days" style="${grid}">${Array.from({ length: days }, (_, i) => `<span class="${i + 1 === d ? 'today' : ''}">${String(i + 1).padStart(2, '0')}</span>`).join('')}</div>
-    <div class="ph-blocks" style="${grid}">${phases.map(p => { const pt = phTasks(p); return `<div class="ph-block ${p === cp ? 'cur' : d > p.to ? 'past' : ''}" style="grid-column:${p.from}/${p.to + 1}"><small>${esc(fmtDay(p.from))} → ${esc(fmtDay(p.to))}</small><b>${pct(pt)}%</b><small>${pt.filter(t => t.status === 'done').length}/${pt.length} tâches</small></div>`; }).join('')}</div>
-  </div>
+  <div class="section-h"><h2>Phases</h2><span class="mono">${days} jours${unit() > 1 ? ' · par ' + (unit() === 7 ? 'semaine' : '30 jours') : ''}</span></div>
+  ${phases.length ? `<div class="phases">
+    <div class="ph-head" style="${dayGrid()}">${phases.map(p => `<div class="${p === cp ? 'cur' : ''}" style="grid-column:${p.from}/${p.to + 1}">${esc(p.name)}</div>`).join('')}</div>
+    <div class="ph-days" style="${dayGrid()}">${unitHeader()}</div>
+    <div class="ph-blocks" style="${dayGrid()}">${phases.map(p => { const pt = phTasks(p); return `<div class="ph-block ${p === cp ? 'cur' : d > p.to ? 'past' : ''}" style="grid-column:${p.from}/${p.to + 1}"><small>${esc(fmtDate(dayDate(p.from)))} → ${esc(fmtDate(dayDate(p.to)))}</small><b>${pct(pt)}%</b><small>${pt.filter(t => t.status === 'done').length}/${pt.length} tâches</small></div>`; }).join('')}</div>
+  </div>` : '<div class="empty">Aucune phase. Découpe le projet en étapes dans Réglages → Phases.</div>'}
   <div class="section-h"><h2>Par classe</h2><span class="mono">Avancement</span></div>
   <div class="cls-rows">${S.classes.map(c => { const ct = ts.filter(t => t.classId === c.id); return `<div class="cls-row">${ctag(c)}<div class="bar"><i style="width:${pct(ct)}%;background:${esc(c.color)}"></i></div><span class="mono">${pct(ct)}% · ${ct.filter(t => t.status === 'done').length}/${ct.length}</span></div>`; }).join('') || '<div class="empty">Crée des classes dans les réglages.</div>'}</div>
   <div class="two">
@@ -154,7 +267,7 @@ function card(t) {
   return `<button class="card ${isLate(t) ? 'late' : ''}" draggable="true" data-id="${esc(t.id)}">
     <div class="top">${ctag(c)}<span class="num">#${t.num}</span></div>
     <h3>${esc(t.title)}</h3>
-    <div class="foot"><span class="tag">${isLate(t) ? '<span style="color:var(--orange)">Retard · </span>' : ''}J${t.startDay}${t.endDay !== t.startDay ? '→' + t.endDay : ''}${cl.length ? ` · ${cl.filter(x => x.done).length}/${cl.length}` : ''}${t.commits && t.commits.length ? ` · ${t.commits.length} commit${t.commits.length > 1 ? 's' : ''}` : ''}</span>${pr}<span class="avs">${ms.map(av).join('')}</span></div>
+    <div class="foot"><span class="tag">${isLate(t) ? '<span style="color:var(--orange)">Retard · </span>' : ''}${esc(fmtRange(t))}${cl.length ? ` · ${cl.filter(x => x.done).length}/${cl.length}` : ''}${t.commits && t.commits.length ? ` · ${t.commits.length} commit${t.commits.length > 1 ? 's' : ''}` : ''}</span>${pr}<span class="avs">${ms.map(av).join('')}</span></div>
     ${cl.length ? `<div class="mini"><i style="width:${prog(t)}%"></i></div>` : ''}
   </button>`;
 }
@@ -164,7 +277,7 @@ function mineItem(t, actions = true) {
   const free = !t.assignees.length;
   return `<div class="mine-item ${isLate(t) ? 'late' : ''}">
     <div><h3 data-id="${esc(t.id)}">${esc(t.title)} <span class="num">#${t.num}</span></h3>
-      <div class="meta">${ctag(cls(t.classId))}<span class="tag">${esc(COLS.find(c => c[0] === t.status)[1])}</span><span class="tag">J${t.startDay}${t.endDay !== t.startDay ? '→J' + t.endDay : ''}${isLate(t) ? ' · <span style="color:var(--orange)">en retard</span>' : ''}</span><span class="tag">${prog(t)}%</span></div></div>
+      <div class="meta">${ctag(cls(t.classId))}<span class="tag">${esc(COLS.find(c => c[0] === t.status)[1])}</span><span class="tag">${esc(fmtRange(t))}${isLate(t) ? ' · <span style="color:var(--orange)">en retard</span>' : ''}</span><span class="tag">${prog(t)}%</span></div></div>
     ${actions ? `<div class="acts">${free ? `<button class="btn sm sage" data-take="${esc(t.id)}">Je prends</button>` : ''}${next && !free ? `<button class="btn sm" data-move="${esc(t.id)}" data-to="${next[0]}">${next[1]}</button>` : ''}</div>` : `<div class="avs">${t.assignees.map(mem).filter(Boolean).map(av).join('')}</div>`}
   </div>`;
 }
@@ -200,38 +313,40 @@ function vTableau() {
 
 function vPlanning() {
   const days = P().days, d = today(), cp = curPhase();
-  const grid = `grid-template-columns:repeat(${days},minmax(0,1fr));background-size:calc(100% / ${days}) 100%`;
+  const grid = `${dayGrid()};background-size:calc(100% * ${unit()} / ${days}) 100%`;
   const ts = S.tasks.filter(t => !fClass || t.classId === fClass);
   const groups = [...S.classes.map(c => [c, ts.filter(t => t.classId === c.id)]), [null, ts.filter(t => !cls(t.classId))]].filter(g => g[1].length);
   const todayLine = d >= 1 && d <= days ? `<div class="g-today" style="left:calc(220px + (100% - 220px) * ${(d - 1 + (Date.now() - dayDate(d)) / DAY) / days})"></div>` : '';
+  const cu = curUnit();
+  const head = Array.from({ length: unitCount() }, (_, u) => `<span class="${u === cu ? 'today' : ''}" style="${unitCols(u)}">${esc(unit() === 1 ? `J${u + 1} · ${fmtDay(u + 1)}` : unitLabel(u))}</span>`).join('');
   return `<div class="rowf" style="justify-content:space-between;flex-wrap:wrap">${classFilter()}<button class="btn" data-newtask="1">+ Nouvelle tâche</button></div>
   <div class="gantt">
-    <div class="g-row g-phases"><div class="g-label mono">Phases</div><div class="g-track" style="${grid};background-image:none">${P().phases.map(p => `<div class="${p === cp ? 'cur' : ''}" style="grid-column:${p.from}/${p.to + 1}">${esc(p.name)}</div>`).join('')}</div></div>
-    <div class="g-row g-days"><div class="g-label mono">Jours</div><div class="g-track" style="${grid}">${Array.from({ length: days }, (_, i) => `<span class="${i + 1 === d ? 'today' : ''}">J${i + 1} · ${esc(fmtDay(i + 1))}</span>`).join('')}</div></div>
+    ${P().phases.length ? `<div class="g-row g-phases"><div class="g-label mono">Phases</div><div class="g-track" style="${dayGrid()};background-image:none">${P().phases.map(p => `<div class="${p === cp ? 'cur' : ''}" style="grid-column:${p.from}/${p.to + 1}">${esc(p.name)}</div>`).join('')}</div></div>` : ''}
+    <div class="g-row g-days"><div class="g-label mono">${unit() === 1 ? 'Jours' : unit() === 7 ? 'Semaines' : 'Par 30 jours'}</div><div class="g-track" style="${grid}">${head}</div></div>
     ${groups.map(([c, list]) => `<div class="g-group">${ctag(c)}<span class="num">${list.length} tâche${list.length > 1 ? 's' : ''} · ${pct(list)}%</span></div>
       ${list.sort((a, b) => a.startDay - b.startDay || a.num - b.num).map(t => `<div class="g-row"><div class="g-label"><span class="avs">${t.assignees.map(mem).filter(Boolean).map(av).join('') || '<span class="av" style="background:#444;color:#aaa">?</span>'}</span><span>${esc(t.title)}</span></div>
-        <div class="g-track" style="${grid}"><button class="g-bar ${isLate(t) ? 'late' : t.status}" data-id="${esc(t.id)}" style="grid-column:${t.startDay}/${t.endDay + 1}" title="#${t.num} ${esc(t.title)} — ${prog(t)}%">#${t.num} · ${prog(t)}%</button></div></div>`).join('')}`).join('') || '<div class="empty" style="margin:14px 0">Aucune tâche planifiée.</div>'}
+        <div class="g-track" style="${grid}"><button class="g-bar ${isLate(t) ? 'late' : t.status}" data-id="${esc(t.id)}" style="grid-column:${t.startDay}/${t.endDay + 1}" title="#${t.num} ${esc(t.title)} · ${esc(fmtRange(t))} · ${prog(t)}%">#${t.num} · ${prog(t)}%</button></div></div>`).join('')}`).join('') || '<div class="empty" style="margin:14px 0">Aucune tâche planifiée.</div>'}
     ${todayLine}
   </div>
   <div class="legend"><span><i style="background:var(--sage)"></i>À faire</span><span><i style="background:var(--orange)"></i>En cours</span><span><i style="background:var(--yellow)"></i>À vérifier</span><span><i style="background:#4a5a4c"></i>Terminé</span><span><i class="hatch"></i>En retard</span></div>`;
 }
 
 function vEquipe() {
-  const days = P().days, d = today();
+  const n = unitCount(), cu = curUnit();
   const rows = S.members.map(m => {
     const mt = S.tasks.filter(t => t.assignees.includes(m.id));
-    const cells = Array.from({ length: days }, (_, i) => {
-      const n = i + 1, on = mt.filter(t => t.startDay <= n && t.endDay >= n);
+    const cells = Array.from({ length: n }, (_, u) => {
+      const a = unitStart(u), b = unitEnd(u), on = mt.filter(t => t.startDay <= b && t.endDay >= a);
       const open = on.filter(t => t.status !== 'done'), warn = open.some(isLate);
       const cl = warn ? 'warn' : open.length >= 3 ? 'l3' : open.length === 2 ? 'l2' : open.length === 1 ? 'l1' : on.length ? 'done' : '';
       const tip = on.map(t => `#${t.num} ${t.title}`).join('\n') || 'Libre';
-      return `<button class="cell ${cl}" title="${esc(fmtDay(n) + '\n' + tip)}" data-cellm="${esc(m.id)}">${open.length || (on.length ? '✓' : '')}</button>`;
+      return `<button class="cell ${cl}" title="${esc(unitLabel(u) + '\n' + tip)}" data-cellm="${esc(m.id)}">${open.length || (on.length ? '✓' : '')}</button>`;
     }).join('');
     return `<div class="who">${av(m)}<span>${esc(m.name)}</span></div>${cells}`;
   }).join('');
   const un = S.tasks.filter(t => !t.assignees.length && t.status !== 'done');
-  return `<div class="mine-head"><div><p class="mono" style="margin-bottom:8px">Charge de l'équipe</p><h1>Qui fait <em>quoi</em>, quand</h1></div><button class="btn" data-newmember="1">+ Membre</button></div>
-  ${S.members.length ? `<div class="heat" style="grid-template-columns:180px repeat(${days},minmax(0,1fr))"><span></span>${Array.from({ length: days }, (_, i) => `<span class="hd ${i + 1 === d ? 'today' : ''}">J${i + 1}</span>`).join('')}${rows}</div>
+  return `<div class="mine-head"><div><p class="mono" style="margin-bottom:8px">Charge de l'équipe · par ${unit() === 1 ? 'jour' : unit() === 7 ? 'semaine' : '30 jours'}</p><h1>Qui fait <em>quoi</em>, quand</h1></div><button class="btn" data-newmember="1">+ Membre</button></div>
+  ${S.members.length ? `<div class="heat-wrap"><div class="heat" style="grid-template-columns:180px repeat(${n},minmax(${n > 20 ? 26 : 0}px,1fr))"><span></span>${Array.from({ length: n }, (_, u) => `<span class="hd ${u === cu ? 'today' : ''}">${esc(unitShort(u))}</span>`).join('')}${rows}</div></div>
   <div class="legend"><span><i style="background:#333"></i>Libre</span><span><i style="background:#56695a"></i>1 tâche</span><span><i style="background:var(--sage2)"></i>2 tâches</span><span><i style="background:var(--sage)"></i>3 ou plus</span><span><i style="background:#3d4a3f"></i>Terminé</span><span><i style="background:var(--orange)"></i>Retard</span></div>` : '<div class="empty" style="margin-top:14px">Personne dans l\'équipe pour l\'instant.</div>'}
   <div class="section-h"><h2>Membres</h2><span class="mono">${S.members.length}</span></div>
   <div class="members">${S.members.map(m => { const mt = S.tasks.filter(t => t.assignees.includes(m.id)); const act = mt.filter(t => t.status !== 'done');
@@ -247,9 +362,9 @@ function vActivite() {
   const commits = S.commits.slice(0, 80);
   return `<div class="mine-head"><div><p class="mono" style="margin-bottom:8px">Journal de bord</p><h1>Activité</h1></div>${safeUrl(repo) ? `<a class="ghost" href="${esc(repo)}" target="_blank" rel="noopener">Ouvrir le repo ↗</a>` : ''}</div>
   <div class="two">
-    <div><div class="section-h"><h2>Commits du jeu</h2><span class="mono">${S.commits.length}</span></div>
+    <div><div class="section-h"><h2>Commits</h2><span class="mono">${S.commits.length}</span></div>
     ${commits.length ? `<ul class="commits">${commits.map(c => `<li><span class="mono" style="width:60px;flex:none">${esc(relTime(c.ts))}</span><span style="flex:1"><b>${esc(c.author)}</b> · ${esc(c.msg.split('\n')[0])}<br><span class="num">${safeUrl(c.url) ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.sha.slice(0, 7))}</a>` : esc(c.sha.slice(0, 7))} · ${esc(c.branch)} · ${c.files.length} fichier${c.files.length > 1 ? 's' : ''}${c.tasks.length ? ' · ' + c.tasks.map(n => `<a href="#" data-num="${+n}">#${+n}</a>`).join(' ') : ''}</span></span></li>`).join('')}</ul>`
-    : `<div class="empty">Aucun commit reçu. Configure le webhook GitHub du repo du jeu (voir le README), puis écris <code style="color:var(--sage)">#12</code> dans un message de commit pour le relier à la tâche 12.</div>`}</div>
+    : `<div class="empty">${repo ? 'Aucun commit reçu. Configure le webhook du repo (Réglages → Projet), puis' : 'Ajoute le lien GitHub du projet dans Réglages → Projet et configure son webhook. Ensuite,'} écris <code style="color:var(--sage)">#12</code> dans un message de commit pour le relier à la tâche 12.</div>`}</div>
     <div><div class="section-h"><h2>Équipe</h2><span class="mono">Tâches et statuts</span></div>${feed(S.activity.filter(a => a.type !== 'commit').slice(0, 60))}</div>
   </div>`;
 }
@@ -262,16 +377,16 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && me() && $(
 
 function pickMe() {
   if (!S) return;
-  open(`<h2>Qui es-tu ?</h2><p class="hint">Ton profil sert à savoir qui fait quoi. Il est gardé sur cet ordinateur.</p>
-    <div class="pick">${S.members.map(m => `<button data-iam="${esc(m.id)}">${av(m)}<span><b>${esc(m.name)}</b><br><span class="tag">${esc((cls(m.classId) || {}).name || 'Sans classe')}</span></span></button>`).join('')}</div>
-    <div class="section-h" style="margin-top:22px"><h2 style="font-size:16px">Nouveau membre</h2></div>
+  open(`<h2>Qui es-tu ?</h2><p class="hint">Ton profil dans l'espace « ${esc(P().name)} ». Il est gardé sur cet ordinateur.</p>
+    ${S.members.length ? `<div class="pick">${S.members.map(m => `<button data-iam="${esc(m.id)}">${av(m)}<span><b>${esc(m.name)}</b><br><span class="tag">${esc((cls(m.classId) || {}).name || 'Sans classe')}</span></span></button>`).join('')}</div>
+    <div class="section-h" style="margin-top:22px"><h2 style="font-size:16px">Nouveau membre</h2></div>` : ''}
     <form id="fNewMe"><div class="g2"><div><label for="nmName">Pseudo</label><input id="nmName" required maxlength="40"></div>
     <div><label for="nmClass">Classe</label><select id="nmClass">${S.classes.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></div></div>
-    <div class="dlg-acts"><button class="btn">Rejoindre l'équipe</button></div></form>`);
+    <div class="dlg-acts"><button type="button" class="ghost" data-leave="1">Changer d'espace</button><button class="btn">Rejoindre l'équipe</button></div></form>`);
   $('fNewMe').onsubmit = e => {
     e.preventDefault();
-    const used = S.members.map(m => m.color), id = rid();
-    if (send({ op: 'member.put', item: { id, name: $('nmName').value.trim(), classId: $('nmClass').value, color: PALETTE.find(c => !used.includes(c)) || PALETTE[S.members.length % PALETTE.length] } })) { LS.set('me', id); close(); view = 'moi'; render(); }
+    const used = S.members.map(m => m.color), mid = rid();
+    if (send({ op: 'member.put', item: { id: mid, name: $('nmName').value.trim(), classId: $('nmClass').value, color: PALETTE.find(c => !used.includes(c)) || PALETTE[S.members.length % PALETTE.length] } })) { setMe(mid); close(); view = 'moi'; render(); }
   };
 }
 
@@ -283,7 +398,7 @@ function memberForm(m) {
     <label for="mColor">Couleur</label><input id="mColor" type="color" value="${esc(col)}" style="width:80px">
     <div class="dlg-acts">${m ? '<button type="button" class="ghost danger" id="mDel">Retirer de l\'équipe</button>' : ''}<button type="button" class="ghost" data-close="1">Annuler</button><button class="btn">Enregistrer</button></div></form>`);
   $('fMem').onsubmit = e => { e.preventDefault(); if (send({ op: 'member.put', item: { id: m ? m.id : rid(), name: $('mName').value.trim(), classId: $('mClass').value, color: $('mColor').value } })) close(); };
-  if (m) $('mDel').onclick = ev => confirmBtn(ev.target, 'Confirmer le retrait', () => { send({ op: 'member.del', id: m.id }); if (m.id === me()) LS.set('me', null); close(); });
+  if (m) $('mDel').onclick = ev => confirmBtn(ev.target, 'Confirmer le retrait', () => { send({ op: 'member.del', id: m.id }); if (m.id === me()) setMe(null); close(); });
 }
 
 function confirmBtn(b, label, fn) { if (b.dataset.sure) return fn(); b.dataset.sure = '1'; b.textContent = label; }
@@ -294,7 +409,7 @@ function taskForm(t, preset = {}) {
   const v = t || { title: '', classId: preset.classId || fClass || (m && m.classId) || '', assignees: preset.assignees || [], status: 'todo', prio: 'normale', startDay: d0, endDay: d0, checklist: [], notes: '' };
   let cl = (v.checklist || []).map(x => ({ ...x }));
   const sel = new Set(v.assignees);
-  const dayOpts = cur => Array.from({ length: days }, (_, i) => `<option value="${i + 1}"${cur === i + 1 ? ' selected' : ''}>J${i + 1} · ${esc(fmtDay(i + 1))}</option>`).join('');
+  const minD = dayToInput(1), maxD = dayToInput(days);
   const commits = t ? (t.commits || []).map(sha => S.commits.find(c => c.sha === sha)).filter(Boolean) : [];
   open(`<h2>${t ? `Tâche <span style="color:var(--orange)">#${t.num}</span>` : 'Nouvelle tâche'}</h2>
   ${t ? `<p class="hint">Écris <code>#${t.num}</code> dans un message de commit pour la relier, ou <code>fix #${t.num}</code> pour la passer en « À vérifier ».</p>` : ''}
@@ -304,8 +419,8 @@ function taskForm(t, preset = {}) {
     <div><label for="tPrio">Priorité</label><select id="tPrio">${Object.entries(PRIO).map(([k, l]) => `<option value="${k}"${v.prio === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div></div>
     <label>Assignée à</label><div class="chips" id="tWho"></div>
     <div class="g4" style="grid-template-columns:1fr 1fr 1fr"><div><label for="tStatus">Statut</label><select id="tStatus">${COLS.map(([k, l]) => `<option value="${k}"${v.status === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
-    <div><label for="tStart">Début</label><select id="tStart">${dayOpts(v.startDay)}</select></div>
-    <div><label for="tEnd">Fin</label><select id="tEnd">${dayOpts(v.endDay)}</select></div></div>
+    <div><label for="tStart">Début <span id="tStartJ" class="opt"></span></label><input id="tStart" type="date" min="${minD}" max="${maxD}" value="${dayToInput(v.startDay)}" required></div>
+    <div><label for="tEnd">Fin <span id="tEndJ" class="opt"></span></label><input id="tEnd" type="date" min="${minD}" max="${maxD}" value="${dayToInput(v.endDay)}" required></div></div>
     <label>Sous-tâches · la progression se calcule dessus</label><div id="tCl"></div>
     <div class="rowf"><input id="tClNew" placeholder="Ajouter une étape…" maxlength="160"><button type="button" class="ghost" id="tClAdd">Ajouter</button></div>
     <label for="tNotes">Notes</label><textarea id="tNotes" maxlength="4000">${esc(v.notes)}</textarea>
@@ -318,17 +433,20 @@ function taskForm(t, preset = {}) {
     $('tWho').innerHTML = list.map(x => `<button type="button" class="chip" data-who="${esc(x.id)}" aria-pressed="${sel.has(x.id)}">${av(x)}${esc(x.name)}</button>`).join('') || '<span class="hint">Aucun membre.</span>';
   };
   const drawCl = () => { $('tCl').innerHTML = cl.map((x, i) => `<div class="cl ${x.done ? 'done' : ''}"><input type="checkbox" data-ci="${i}" ${x.done ? 'checked' : ''} aria-label="Fait"><span>${esc(x.t)}</span><button type="button" data-cr="${i}" aria-label="Retirer">×</button></div>`).join(''); };
-  drawWho(); drawCl();
+  const drawJ = () => { $('tStartJ').textContent = '· J' + inputToDay($('tStart').value); $('tEndJ').textContent = '· J' + inputToDay($('tEnd').value); };
+  drawWho(); drawCl(); drawJ();
   $('tClass').onchange = drawWho;
   $('tWho').onclick = e => { const b = e.target.closest('[data-who]'); if (!b) return; const i = b.dataset.who; sel.has(i) ? sel.delete(i) : sel.add(i); b.setAttribute('aria-pressed', sel.has(i)); };
   $('tCl').onclick = e => { const r = e.target.dataset.cr; if (r !== undefined) { cl.splice(+r, 1); drawCl(); } };
   $('tCl').onchange = e => { const i = e.target.dataset.ci; if (i !== undefined) { cl[+i].done = e.target.checked; drawCl(); } };
   const addCl = () => { const x = $('tClNew').value.trim(); if (x) { cl.push({ t: x, done: false }); $('tClNew').value = ''; drawCl(); } };
   $('tClAdd').onclick = addCl; $('tClNew').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addCl(); } };
-  $('tStart').onchange = () => { if (+$('tEnd').value < +$('tStart').value) $('tEnd').value = $('tStart').value; };
+  $('tStart').onchange = () => { if ($('tEnd').value < $('tStart').value) $('tEnd').value = $('tStart').value; drawJ(); };
+  $('tEnd').onchange = drawJ;
   $('fTask').onsubmit = e => {
     e.preventDefault();
-    const item = { id: t ? t.id : rid(), title: $('tTitle').value.trim(), classId: $('tClass').value, prio: $('tPrio').value, assignees: [...sel], status: $('tStatus').value, startDay: +$('tStart').value, endDay: Math.max(+$('tEnd').value, +$('tStart').value), checklist: cl, notes: $('tNotes').value };
+    const sd = inputToDay($('tStart').value), ed = Math.max(sd, inputToDay($('tEnd').value));
+    const item = { id: t ? t.id : rid(), title: $('tTitle').value.trim(), classId: $('tClass').value, prio: $('tPrio').value, assignees: [...sel], status: $('tStatus').value, startDay: sd, endDay: ed, checklist: cl, notes: $('tNotes').value };
     if (send({ op: 'task.put', item, prevStatus: t ? t.status : null })) close();
   };
   if (t) $('tDel').onclick = ev => confirmBtn(ev.target, 'Confirmer la suppression', () => { send({ op: 'task.del', id: t.id }); close(); });
@@ -336,36 +454,58 @@ function taskForm(t, preset = {}) {
 
 function settingsForm(tab = 'projet') {
   const p = P();
-  const loc = new Date(new Date(p.start).getTime() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
   let phases = p.phases.map(x => ({ ...x })), classes = S.classes.map(x => ({ ...x }));
-  const tabs = `<div class="tabs">${[['projet', 'Projet'], ['phases', 'Phases'], ['classes', 'Classes'], ['connexion', 'Connexion']].map(([k, l]) => `<button type="button" class="${tab === k ? 'on' : ''}" data-stab="${k}">${l}</button>`).join('')}</div>`;
+  const tabs = `<div class="tabs">${[['projet', 'Projet'], ['phases', 'Phases'], ['classes', 'Classes'], ['connexion', 'Espace & connexion']].map(([k, l]) => `<button type="button" class="${tab === k ? 'on' : ''}" data-stab="${k}">${l}</button>`).join('')}</div>`;
+  const hook = serverUrl() + '/github/webhook';
   let body = '';
-  if (tab === 'projet') body = `<form id="fSet"><label for="sName">Nom du jeu / projet</label><input id="sName" required maxlength="80" value="${esc(p.name)}">
-    <label for="sTheme">Thème de la jam</label><input id="sTheme" maxlength="120" value="${esc(p.theme)}">
-    <div class="g2"><div><label for="sStart">Début de la jam</label><input id="sStart" type="datetime-local" value="${esc(loc)}"></div><div><label for="sDays">Durée (jours)</label><input id="sDays" type="number" min="1" max="60" value="${p.days}"></div></div>
-    <label for="sRepo">Repo GitHub du jeu</label><input id="sRepo" placeholder="https://github.com/equipe/mon-jeu" value="${esc(p.repo)}">
-    <p class="hint">Les commits arrivent via le webhook GitHub configuré sur ce repo (voir le README).</p>
+  if (tab === 'projet') body = `<form id="fSet"><label for="sName">Nom du projet</label><input id="sName" required maxlength="80" value="${esc(p.name)}">
+    <label for="sTheme">Description / thème <span class="opt">(optionnel)</span></label><input id="sTheme" maxlength="160" value="${esc(p.theme)}">
+    <div class="g4" style="grid-template-columns:1fr 110px 1fr"><div><label for="sStart">Début</label><input id="sStart" type="datetime-local" value="${esc(localInput(new Date(p.start)))}" required></div>
+    <div><label for="sDays">Durée (jours)</label><input id="sDays" type="number" min="1" max="730" value="${p.days}" required></div>
+    <div><label for="sEnd">Deadline</label><input id="sEnd" type="datetime-local" value="${esc(localInput(new Date(p.end)))}" required></div></div>
+    <label for="sRepo">Lien GitHub du projet</label><input id="sRepo" placeholder="https://github.com/compte/projet" value="${esc(p.repo)}">
+    <p class="hint">Pour recevoir les commits : sur ce repo, <b>Settings → Webhooks → Add webhook</b>, Payload URL <code>${esc(hook)}</code>, type <code>application/json</code>, secret = <code>GITHUB_SECRET</code> du serveur, événement <i>push</i>.</p>
+    <label for="sDiscord">Webhook Discord <span class="opt">(optionnel : annonces dans un salon)</span></label><input id="sDiscord" placeholder="https://discord.com/api/webhooks/…" value="${esc(p.discord || '')}">
     <div class="dlg-acts"><button type="button" class="ghost" data-close="1">Fermer</button><button class="btn">Enregistrer</button></div></form>`;
-  if (tab === 'phases') body = `<form id="fSet"><p class="hint">Découpe la jam en grandes étapes. Elles apparaissent sur le bord et le planning.</p><div class="edit-list" id="phList"></div>
+  if (tab === 'phases') body = `<form id="fSet"><p class="hint">Découpe le projet en grandes étapes. Elles apparaissent sur le bord et le planning.</p><div class="edit-list" id="phList"></div>
     <button type="button" class="ghost" id="phAdd" style="margin-top:10px">+ Phase</button>
     <div class="dlg-acts"><button type="button" class="ghost" data-close="1">Fermer</button><button class="btn">Enregistrer</button></div></form>`;
   if (tab === 'classes') body = `<form id="fSet"><p class="hint">Chaque membre a une classe : elle définit les tâches qui lui sont proposées.</p><div class="edit-list" id="clList"></div>
     <button type="button" class="ghost" id="clAdd" style="margin-top:10px">+ Classe</button>
     <div class="dlg-acts"><button type="button" class="ghost" data-close="1">Fermer</button><button class="btn">Enregistrer</button></div></form>`;
-  if (tab === 'connexion') body = `<p class="hint" style="margin-top:14px">Serveur : <code>${esc(serverUrl())}</code></p>
-    <div class="dlg-acts" style="justify-content:flex-start"><button type="button" class="ghost" id="swMe">Changer de profil</button><button type="button" class="ghost danger" id="logout">Changer de serveur</button></div>`;
+  if (tab === 'connexion') body = `<label>Code de l'espace, à donner aux nouveaux membres</label><div class="codeline"><code>${esc(S.code || code())}</code><button type="button" class="ghost sm" id="cpCode">Copier</button></div>
+    <p class="hint">Serveur : <code>${esc(serverUrl())}</code></p>
+    <div class="dlg-acts" style="justify-content:flex-start"><button type="button" class="ghost" id="swMe">Changer de profil</button><button type="button" class="ghost" data-leave="1">Changer d'espace</button></div>`;
   open(`<h2>Réglages</h2>${tabs}${body}`, true);
+  if (tab === 'projet') {
+    const sEnd = () => { const s = new Date($('sStart').value), n = Math.max(1, +$('sDays').value || 1); if (isNaN(s)) return; const e = new Date(s); e.setDate(e.getDate() + n - 1); e.setHours(23, 59, 0, 0); $('sEnd').value = localInput(e); };
+    const sDays = () => { const s = new Date($('sStart').value), e = new Date($('sEnd').value); if (!isNaN(s) && !isNaN(e)) $('sDays').value = spanDays(s, e); };
+    $('sStart').onchange = sDays; $('sDays').oninput = sEnd; $('sEnd').onchange = sDays;
+    $('fSet').onsubmit = e => {
+      e.preventDefault();
+      const s = new Date($('sStart').value), en = new Date($('sEnd').value);
+      if (isNaN(s) || isNaN(en) || en <= s) return toast('La deadline doit être après le début.');
+      const repo = $('sRepo').value.trim(), dc = $('sDiscord').value.trim();
+      if (repo && !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/.test(repo)) return toast('Lien GitHub invalide.');
+      if (dc && !/^https:\/\/(canary\.|ptb\.)?discord(app)?\.com\/api\/webhooks\//.test(dc)) return toast('Webhook Discord invalide.');
+      // Décale le jour de chaque tâche si la date de début change, pour qu'elles gardent leurs dates
+      const shift = calDiff(new Date(p.start), s), days = spanDays(s, en);
+      const ph = shift ? p.phases.map(x => ({ ...x, from: Math.max(1, x.from - shift), to: Math.max(1, x.to - shift) })) : p.phases;
+      if (!send({ op: 'project.put', item: { ...p, phases: ph, name: $('sName').value.trim(), theme: $('sTheme').value.trim(), start: s.toISOString(), end: en.toISOString(), days, repo, discord: dc } })) return;
+      if (shift) S.tasks.forEach(t => send({ op: 'task.put', item: { ...t, startDay: Math.max(1, t.startDay - shift), endDay: Math.max(1, t.endDay - shift) } }));
+      toast('Projet enregistré');
+    };
+  }
   if (tab === 'phases') {
-    const opts = (cur) => Array.from({ length: p.days }, (_, i) => `<option value="${i + 1}"${cur === i + 1 ? ' selected' : ''}>J${i + 1}</option>`).join('');
-    const draw = () => { $('phList').innerHTML = phases.map((x, i) => `<div class="rowf"><input data-pn="${i}" value="${esc(x.name)}" maxlength="60"><select data-pf="${i}" style="width:90px">${opts(x.from)}</select><select data-pt="${i}" style="width:90px">${opts(x.to)}</select><button type="button" class="ghost sm" data-pr="${i}">×</button></div>`).join(''); };
+    const draw = () => { $('phList').innerHTML = phases.map((x, i) => `<div class="rowf"><input data-pn="${i}" value="${esc(x.name)}" maxlength="60"><input type="date" data-pf="${i}" style="width:160px" min="${dayToInput(1)}" max="${dayToInput(p.days)}" value="${dayToInput(x.from)}"><input type="date" data-pt="${i}" style="width:160px" min="${dayToInput(1)}" max="${dayToInput(p.days)}" value="${dayToInput(x.to)}"><button type="button" class="ghost sm" data-pr="${i}" aria-label="Retirer">×</button></div>`).join('') || '<p class="hint">Aucune phase.</p>'; };
     draw();
-    $('phList').oninput = $('phList').onchange = e => { const t = e.target; if (t.dataset.pn) phases[t.dataset.pn].name = t.value; if (t.dataset.pf) phases[t.dataset.pf].from = +t.value; if (t.dataset.pt) phases[t.dataset.pt].to = +t.value; };
+    $('phList').oninput = $('phList').onchange = e => { const t = e.target; if (t.dataset.pn) phases[t.dataset.pn].name = t.value; if (t.dataset.pf) phases[t.dataset.pf].from = inputToDay(t.value); if (t.dataset.pt) phases[t.dataset.pt].to = inputToDay(t.value); };
     $('phList').onclick = e => { const r = e.target.dataset.pr; if (r !== undefined) { phases.splice(+r, 1); draw(); } };
     $('phAdd').onclick = () => { const last = phases[phases.length - 1]; const f = Math.min(p.days, last ? last.to + 1 : 1); phases.push({ id: rid(), name: 'Nouvelle phase', from: f, to: f }); draw(); };
     $('fSet').onsubmit = e => { e.preventDefault(); if (send({ op: 'project.put', item: { ...p, phases: phases.map(x => ({ ...x, to: Math.max(x.to, x.from) })) } })) toast('Phases enregistrées'); };
   }
   if (tab === 'classes') {
-    const draw = () => { $('clList').innerHTML = classes.map((x, i) => `<div class="rowf"><input type="color" data-cc="${i}" value="${esc(x.color)}"><input data-cn="${i}" value="${esc(x.name)}" maxlength="40"><button type="button" class="ghost sm" data-cr="${i}">×</button></div>`).join(''); };
+    const draw = () => { $('clList').innerHTML = classes.map((x, i) => `<div class="rowf"><input type="color" data-cc="${i}" value="${esc(x.color)}"><input data-cn="${i}" value="${esc(x.name)}" maxlength="40"><button type="button" class="ghost sm" data-cr="${i}" aria-label="Retirer">×</button></div>`).join(''); };
     draw();
     $('clList').oninput = e => { const t = e.target; if (t.dataset.cn) classes[t.dataset.cn].name = t.value; if (t.dataset.cc) classes[t.dataset.cc].color = t.value; };
     $('clList').onclick = e => { const r = e.target.dataset.cr; if (r !== undefined) { classes.splice(+r, 1); draw(); } };
@@ -377,27 +517,26 @@ function settingsForm(tab = 'projet') {
       toast('Classes enregistrées');
     };
   }
-  if (tab === 'projet') $('fSet').onsubmit = e => {
-    e.preventDefault();
-    const st = new Date($('sStart').value);
-    if (send({ op: 'project.put', item: { ...p, name: $('sName').value.trim(), theme: $('sTheme').value.trim(), start: isNaN(st) ? p.start : st.toISOString(), days: +$('sDays').value || 9, repo: $('sRepo').value.trim() } })) toast('Projet enregistré');
-  };
   if (tab === 'connexion') {
-    $('swMe').onclick = () => { LS.set('me', null); close(); pickMe(); };
-    $('logout').onclick = () => { LS.set('url', null); LS.set('code', null); LS.set('me', null); close(); if (ws) { ws.onclose = null; ws.close(); } S = null; connected = false; render(); showConnect(); };
+    $('cpCode').onclick = () => copy(S.code || code());
+    $('swMe').onclick = () => { setMe(null); close(); pickMe(); };
   }
 }
 
+function leaveSpace() { close(); disconnect(); LS.set('code', null); render(); showConnect(); }
+
 // ---------- Événements ----------
 document.addEventListener('click', e => {
+  if (e.target.closest('#connect')) return;
   const a = e.target.closest('a[data-num]');
   if (a) { e.preventDefault(); const t = S.tasks.find(x => x.num === +a.dataset.num); return t ? taskForm(t) : toast('Tâche introuvable.'); }
   const b = e.target.closest('button,[data-id],li[data-id],h3[data-id]'); if (!b) return;
   const ds = b.dataset;
   if (ds.view) { view = ds.view; return render(); }
   if (ds.close) return close();
+  if (ds.leave) return leaveSpace();
   if (ds.stab) return settingsForm(ds.stab);
-  if (ds.iam) { LS.set('me', ds.iam); close(); return render(); }
+  if (ds.iam) { setMe(ds.iam); close(); return render(); }
   if (b.id === 'meBtn' || ds.pickme) return pickMe();
   if (b.id === 'settingsBtn') return S && settingsForm();
   if (ds.newtask) return taskForm(null);
@@ -419,6 +558,8 @@ V.addEventListener('drop', e => {
   if (t && t.status !== c.dataset.col) { const item = { ...t, status: c.dataset.col }; if (item.status === 'done') item.checklist = t.checklist.map(x => ({ ...x, done: true })); send({ op: 'task.put', item, prevStatus: t.status }); }
 });
 
+// Migration du profil de la v1.0 (clé globale → clé par espace)
+if (LS.get('me') && code() && !me()) { setMe(LS.get('me')); LS.set('me', null); }
 render();
 connect();
 })();

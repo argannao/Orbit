@@ -108,6 +108,7 @@ cd desktop && npm install && npm start
 npm run dist:linux          # AppImage + deb
 npm run dist:win            # zip portable (pas besoin de Windows)
 npm run dist:win-installer  # installeur .exe (à lancer sous Windows)
+npm run dist:win-ci         # installeur + zip, comme sur GitHub
 ```
 
 Le workflow `.github/workflows/build-desktop.yml` construit l'installeur Windows et les paquets Linux sur les machines de GitHub : pousse un tag (`git tag v1.0.1 && git push --tags`) et les fichiers apparaissent dans la release.

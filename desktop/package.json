@@ -13,7 +13,9 @@
     "start": "npm run sync-ui && electron .",
     "dist:linux": "npm run sync-ui && electron-builder --linux",
     "dist:win": "npm run sync-ui && electron-builder --win",
-    "dist:win-installer": "npm run sync-ui && electron-builder --win nsis -c.win.signAndEditExecutable=true"
+    "dist:win-installer": "npm run sync-ui && electron-builder --win nsis -c.win.signAndEditExecutable=true",
+    "dist:win-ci": "npm run sync-ui && electron-builder --win nsis zip --publish never -c.win.signAndEditExecutable=true",
+    "dist:linux-ci": "npm run sync-ui && electron-builder --linux --publish never"
   },
   "build": {
     "appId": "fr.argan.orbit",

@@ -1,34 +1,42 @@
-# Construit les installeurs de l'appli de bureau quand on pousse un tag v*
-# (ex. git tag v1.0.1 && git push --tags) et les attache à une release GitHub.
+# Construit les installeurs de l'appli de bureau et les attache à une release GitHub.
+# - Automatique : quand un tag v* est créé (ex. en publiant une release v1.0.1 sur GitHub)
+# - Manuel : onglet Actions → Build desktop → Run workflow, en indiquant le tag d'une release existante
 name: Build desktop
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag de la release à compléter (ex. v1.0.0)"
+        required: true
 permissions:
   contents: write
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
+        shell: bash
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
       - run: npm ci
-      - if: matrix.os == 'windows-latest'
-        run: npm run sync-ui && npx electron-builder --win nsis zip --publish never -c.win.signAndEditExecutable=true
-      - if: matrix.os == 'ubuntu-latest'
-        run: npm run dist:linux -- --publish never
+      - if: runner.os == 'Windows'
+        run: npm run dist:win-ci
+      - if: runner.os == 'Linux'
+        run: npm run dist:linux-ci
       - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
         with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          fail_on_unmatched_files: false
           files: |
             desktop/dist/*.exe
             desktop/dist/*.zip

@@ -95,7 +95,7 @@ Pour les logiciels qui n'ont pas d'intégration Git (Blender, Aseprite, Substanc
 
 Chaque membre doit avoir le droit d'écrire sur le repo (collaborateur, ou membre de l'organisation).
 
-**Gros fichiers : Git LFS.** GitHub refuse les fichiers de plus de 100 Mo et un repo plein de binaires devient lent. Le bouton **Activer LFS** (compte GitHub ou section Fichiers) ajoute au `.gitattributes` les formats courants (`.fbx`, `.blend`, `.obj`, `.glb`, `.psd`, `.wav`, `.png` exclu…). Ensuite, ces fichiers passent par le stockage LFS de GitHub, dont le quota gratuit est limité. Sans LFS, Orbit bloque les fichiers de plus de 50 Mo.
+**Gros fichiers : Git LFS.** GitHub refuse les fichiers de plus de 100 Mo et un repo plein de binaires devient lent. Le bouton **Activer LFS** (compte GitHub ou section Fichiers) ajoute au `.gitattributes` les formats courants (`.fbx`, `.blend`, `.obj`, `.glb`, `.psd`, `.wav`, `.zip`…). Ensuite, ces fichiers passent par le stockage LFS de GitHub, dont le quota gratuit est limité. Sans LFS, Orbit bloque les fichiers de plus de 50 Mo.
 
 ### Configuration (une fois, par le mainteneur d'Orbit)
 

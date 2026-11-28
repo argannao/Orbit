@@ -6,7 +6,7 @@ const fs = require('fs');
 
 const REPO = 'argannao/Orbit';
 // Client ID public de l'OAuth App « Orbit » (Device Flow activé). Ce n'est pas un secret.
-const GITHUB_CLIENT_ID = '';
+const GITHUB_CLIENT_ID = 'Ov23liQ60BgGmH9tj4HE';
 if (!app.requestSingleInstanceLock()) app.quit();
 
 let win = null;

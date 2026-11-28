@@ -78,8 +78,19 @@ Le numéro de chaque tâche est affiché sur sa carte (`#4`).
 
 ## 3. Installer l'appli de bureau
 
-- **Windows** : dézippe `Orbit-1.0.0-win.zip` et lance `Orbit.exe` (version portable). Pour un vrai installeur, voir la section 5.
-- **Linux** : `Orbit-1.0.0.AppImage` (`chmod +x` puis double-clic), ou `sudo apt install ./orbit_1.0.0_amd64.deb`.
+- **Windows** : `Orbit-Setup-1.0.0.exe` (recommandé, se met à jour tout seul), ou le zip portable `Orbit-1.0.0-win.zip`.
+- **Linux** : `Orbit-1.0.0.AppImage` (recommandé, se met à jour tout seul ; `chmod +x` puis double-clic), ou `sudo apt install ./orbit_1.0.0_amd64.deb`.
+
+### Mises à jour automatiques
+
+L'installeur Windows et l'AppImage Linux vérifient au lancement (puis toutes les 30 minutes) s'il existe une release plus récente sur GitHub. La nouvelle version se télécharge en arrière-plan, puis Orbit propose de redémarrer pour l'installer. Le zip portable et le `.deb` se mettent à jour à la main.
+
+Pour publier une mise à jour :
+
+1. Augmente `"version"` dans `desktop/package.json` (ex. `1.0.1`) et pousse sur `main`.
+2. Sur GitHub, crée une release avec le tag correspondant (`v1.0.1`). Le workflow construit et attache les fichiers, y compris les `latest*.yml` dont la mise à jour automatique a besoin.
+
+Le numéro du tag doit correspondre à la version du `package.json`, sinon les applis installées ne verront pas la mise à jour.
 
 Au premier lancement : adresse du serveur + code d'équipe, puis « Qui es-tu ? » → choisir son profil ou se créer avec sa classe.
 

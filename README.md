@@ -92,11 +92,15 @@ Sur la page **Releases** du repo :
 - **Windows** : `Orbit-Setup-x.y.z.exe` (recommandé, se met à jour tout seul), ou le zip portable `Orbit-x.y.z-win.zip`.
 - **Linux** : `Orbit-x.y.z.AppImage` (recommandé, se met à jour tout seul ; `chmod +x` puis double-clic), ou `sudo apt install ./orbit_x.y.z_amd64.deb`.
 
-L'appli n'est pas signée : Windows peut afficher « Windows a protégé votre ordinateur » → *Informations complémentaires* → *Exécuter quand même*.
+L'appli n'est pas encore signée : Windows peut afficher « Windows a protégé votre ordinateur » → *Informations complémentaires* → *Exécuter quand même*. Ce message vient de SmartScreen, pas d'un virus : il apparaît pour tout programme sans signature numérique.
+
+Côté build, l'exécutable Windows porte ses métadonnées (nom, éditeur, version, copyright), s'installe sans droits administrateur, et les options Electron sensibles (exécution en mode Node, options d'inspection, `NODE_OPTIONS`) sont désactivées.
 
 ### Mises à jour automatiques
 
-L'installeur Windows et l'AppImage vérifient au lancement (puis toutes les 30 minutes) s'il existe une release plus récente. Elle se télécharge en arrière-plan, puis Orbit propose de redémarrer. Le zip portable et le `.deb` se mettent à jour à la main.
+La version installée est affichée en bas à droite de l'appli. Un clic dessus lance une recherche de mise à jour.
+
+L'installeur Windows et l'AppImage vérifient au lancement (puis toutes les 30 minutes) s'il existe une release plus récente. Elle se télécharge en arrière-plan avec une fenêtre de progression, puis Orbit propose de redémarrer (ou l'installe à la prochaine fermeture). Le zip portable et le `.deb` signalent la nouvelle version avec un lien de téléchargement, mais se remplacent à la main.
 
 Pour publier une mise à jour :
 

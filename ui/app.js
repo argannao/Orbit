@@ -558,6 +558,61 @@ V.addEventListener('drop', e => {
   if (t && t.status !== c.dataset.col) { const item = { ...t, status: c.dataset.col }; if (item.status === 'done') item.checklist = t.checklist.map(x => ({ ...x, done: true })); send({ op: 'task.put', item, prevStatus: t.status }); }
 });
 
+// ---------- Version et mises à jour (appli de bureau) ----------
+const APP = window.orbitApp || null;
+const SHOWN = ['available', 'progress', 'ready', 'manual'];
+let upd = null, updHidden = false, askedCheck = false;
+const fmtMB = b => (b / 1048576).toFixed(1).replace('.', ',') + ' Mo';
+function drawVersion() {
+  const b = $('appver');
+  b.innerHTML = `<i></i>Orbit ${APP ? 'v' + esc(APP.version) : '· web'}`;
+  b.classList.toggle('has-update', !!upd && SHOWN.includes(upd.state));
+  b.disabled = !APP;
+  b.title = APP ? (upd && SHOWN.includes(upd.state) ? 'Mise à jour disponible' : 'Vérifier les mises à jour') : 'Version web';
+}
+function drawUpdater() {
+  const box = $('updater');
+  if (!APP || !upd || updHidden || !SHOWN.includes(upd.state)) { box.hidden = true; return; }
+  const ready = upd.state === 'ready', manual = upd.state === 'manual';
+  const p = ready ? 100 : Math.round(upd.percent || 0);
+  const stats = ready ? 'Installation au redémarrage' : upd.total ? `${fmtMB(upd.transferred || 0)} / ${fmtMB(upd.total)}${upd.bps ? ' · ' + fmtMB(upd.bps) + '/s' : ''}` : 'Préparation…';
+  box.className = 'updater' + (ready ? ' ready' : '');
+  box.innerHTML = `<div class="u-band"></div><div class="u-body">
+    <div class="u-top"><span class="mono">${ready ? 'Mise à jour prête' : manual ? 'Nouvelle version disponible' : 'Téléchargement de la mise à jour'}</span><button type="button" class="u-close" data-u="later" aria-label="Masquer">×</button></div>
+    <div class="u-ver"><b>v${esc(upd.version || '?')}</b><span>tu as la v${esc(APP.version)}</span></div>
+    ${upd.notes ? `<p class="u-notes">${esc(upd.notes)}</p>` : ''}
+    ${manual ? `<p class="u-msg">Cette version d'Orbit ne se met pas à jour toute seule : récupère la nouvelle sur GitHub.</p>
+      <div class="u-acts"><button type="button" class="ghost sm" data-u="later">Plus tard</button>${safeUrl(upd.url) ? `<a class="btn sm" href="${esc(upd.url)}" target="_blank" rel="noopener">Télécharger</a>` : ''}</div>`
+    : `<div class="u-bar"><i style="width:${p}%"></i></div><div class="u-stats"><span>${ready ? 'Téléchargée' : p + ' %'}</span><span>${stats}</span></div>
+      ${ready ? '<div class="u-acts"><button type="button" class="ghost sm" data-u="later">Plus tard</button><button type="button" class="btn sm" data-u="now">Redémarrer maintenant</button></div>' : '<p class="u-msg" style="margin:0">Tu peux continuer à travailler pendant le téléchargement.</p>'}`}
+  </div>`;
+  box.hidden = false;
+}
+$('updater').addEventListener('click', e => {
+  const b = e.target.closest('[data-u]'); if (!b) return;
+  if (b.dataset.u === 'later') { updHidden = true; drawUpdater(); toast(upd && upd.state === 'ready' ? 'Elle s\'installera à la prochaine fermeture d\'Orbit.' : 'Clique sur la version en bas à droite pour la retrouver.'); }
+  if (b.dataset.u === 'now') { b.disabled = true; b.textContent = 'Redémarrage…'; APP.installUpdate(); }
+});
+$('appver').addEventListener('click', () => {
+  if (!APP) return;
+  if (upd && SHOWN.includes(upd.state)) { updHidden = false; return drawUpdater(); }
+  askedCheck = true; toast('Recherche de mises à jour…'); APP.checkUpdate();
+});
+if (APP) {
+  APP.onUpdate(d => {
+    const fresh = !upd || upd.state !== d.state || upd.version !== d.version;
+    if (fresh && (d.state === 'ready' || d.state === 'manual')) updHidden = false;
+    upd = d;
+    if (askedCheck && (d.state === 'none' || d.state === 'error')) { askedCheck = false; toast(d.state === 'none' ? `Orbit est à jour (v${APP.version}).` : 'Impossible de vérifier les mises à jour pour l\'instant.'); }
+    if (SHOWN.includes(d.state)) askedCheck = false;
+    drawVersion(); drawUpdater();
+  });
+  const prev = LS.get('lastVersion');
+  if (prev && prev !== APP.version) setTimeout(() => toast(`Orbit est passé en v${APP.version}.`), 1200);
+  LS.set('lastVersion', APP.version);
+}
+drawVersion();
+
 // Migration du profil de la v1.0 (clé globale → clé par espace)
 if (LS.get('me') && code() && !me()) { setMe(LS.get('me')); LS.set('me', null); }
 render();

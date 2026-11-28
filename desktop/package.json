@@ -1,7 +1,7 @@
 {
   "name": "orbit",
   "productName": "Orbit",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Gestion de projet d'équipe : qui fait quoi, planning, suivi GitHub",
   "author": {
     "name": "Argan",
@@ -22,6 +22,7 @@
     "productName": "Orbit",
     "files": [
       "main.js",
+      "preload.js",
       "ui/**",
       "build/icon.png"
     ],
@@ -50,7 +51,10 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "shortcutName": "Orbit",
-      "artifactName": "Orbit-Setup-${version}.${ext}"
+      "artifactName": "Orbit-Setup-${version}.${ext}",
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
     },
     "publish": [
       {
@@ -61,6 +65,14 @@
     ],
     "appImage": {
       "artifactName": "Orbit-${version}.${ext}"
+    },
+    "copyright": "© 2026 Argan",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true,
+      "enableCookieEncryption": true
     }
   },
   "devDependencies": {

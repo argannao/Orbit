@@ -76,7 +76,7 @@ function afterState() {
   setConn();
   remember(serverUrl(), code(), S.project.name);
   if (!S.members.find(m => m.id === me())) { setMe(null); if (!$('ov').classList.contains('on')) pickMe(); }
-  render();
+  render(); liveCounters();
 }
 
 // ---------- Écran de connexion / création ----------
@@ -189,7 +189,39 @@ const mClasses = m => mClassIds(m).map(cls).filter(Boolean);
 const mClassNames = m => mClasses(m).map(c => c.name).join(' · ') || 'Sans classe';
 const hasClass = (m, cid) => !!cid && mClassIds(m).includes(cid);
 const mem = id => S && S.members.find(m => m.id === id);
-function prog(t) { if (t.status === 'done') return 100; const c = t.checklist || []; if (c.length) return Math.round(100 * c.filter(x => x.done).length / c.length); return COLS.find(x => x[0] === t.status)[2]; }
+function prog(t) {
+  if (t.status === 'done') return 100;
+  const parts = [], c = t.checklist || [];
+  if (c.length) parts.push(c.filter(x => x.done).length / c.length);
+  for (const k of t.counters || []) if (k.target) parts.push(Math.min(1, k.count / k.target));
+  if (parts.length) return Math.round(100 * parts.reduce((a, b) => a + b, 0) / parts.length);
+  return COLS.find(x => x[0] === t.status)[2];
+}
+// Compteurs : le jour et la semaine se calculent dans le fuseau de chacun, à partir de l'historique
+const PER_FR = { jour: 'aujourd\'hui', semaine: 'cette semaine' };
+const dayStart = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
+const weekStart = () => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 6) % 7); return d.getTime(); };
+const since = k => k.per === 'semaine' ? weekStart() : dayStart();
+const periodCount = (k, who, from = since(k)) => (k.log || []).reduce((s, e) => s + (e.ts >= from && (!who || e.by === who) ? e.n : 0), 0);
+const ctrTotal = k => `${k.count}${k.target ? '/' + k.target : ''} ${k.label}`;
+function ctrGoal(k, who) {
+  if (!k.per || (k.solo && !who)) return '';
+  const n = periodCount(k, k.solo ? who : null);
+  return `${PER_FR[k.per]} ${n}/${k.goal}${k.solo ? ' (toi)' : ''}`;
+}
+function ctrToday(k) {
+  const by = new Map();
+  for (const e of k.log || []) if (e.ts >= dayStart() && e.by) by.set(e.by, (by.get(e.by) || 0) + e.n);
+  return [...by].filter(x => x[1]).map(([w, n]) => `${(mem(w) || {}).name || '?'} ${n}`).join(' · ');
+}
+const ctrBtns = (t, k) => `<button type="button" class="ghost sm" data-cadd="${esc(t.id)}" data-cid="${esc(k.id)}" data-n="-1" aria-label="Retirer un">−</button><button type="button" class="btn sm" data-cadd="${esc(t.id)}" data-cid="${esc(k.id)}" data-n="1">+1</button>`;
+const ctrLine = (t, k, btns) => `<div class="ctr"><span class="tag" data-live="${esc(t.id)}:${esc(k.id)}">${esc([ctrTotal(k), ctrGoal(k, me())].filter(Boolean).join(' · '))}</span>${btns ? `<span class="acts">${ctrBtns(t, k)}</span>` : ''}</div>`;
+function liveCounters() {
+  document.querySelectorAll('#dlg [data-live]').forEach(el => {
+    const [tid, cid] = el.dataset.live.split(':'), t = S.tasks.find(x => x.id === tid), k = t && (t.counters || []).find(x => x.id === cid);
+    if (k) el.textContent = [ctrTotal(k), ctrGoal(k, me()), ctrToday(k) && 'détail du jour : ' + ctrToday(k)].filter(Boolean).join(' · ');
+  });
+}
 const isLate = t => t.status !== 'done' && today() > t.endDay;
 const pct = ts => ts.length ? Math.round(ts.reduce((s, t) => s + prog(t), 0) / ts.length) : 0;
 const ini = n => String(n || '?').trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
@@ -255,11 +287,24 @@ function vBord() {
   </div>` : '<div class="empty">Aucune phase. Découpe le projet en étapes dans Réglages → Phases.</div>'}
   <div class="section-h"><h2>Par classe</h2><span class="mono">Avancement</span></div>
   <div class="cls-rows">${S.classes.map(c => { const ct = ts.filter(t => t.classId === c.id); return `<div class="cls-row">${ctag(c)}<div class="bar"><i style="width:${pct(ct)}%;background:${esc(c.color)}"></i></div><span class="mono">${pct(ct)}% · ${ct.filter(t => t.status === 'done').length}/${ct.length}</span></div>`; }).join('') || '<div class="empty">Crée des classes dans les réglages.</div>'}</div>
+  ${ctrRecap()}
   <div class="two">
     <div><div class="section-h"><h2>À surveiller</h2><span class="mono">${late.length} en retard</span></div>
       ${late.length ? `<div class="mine-list">${late.slice(0, 8).map(t => mineItem(t, false)).join('')}</div>` : '<div class="empty">Rien en retard. Continuez comme ça.</div>'}</div>
     <div><div class="section-h"><h2>Journal</h2><span class="mono">Derniers événements</span></div>${feed(S.activity.slice(0, 10))}</div>
   </div>`;
+}
+
+// Récap des compteurs de l'espace, regroupés par libellé
+function ctrRecap() {
+  const g = new Map();
+  for (const t of S.tasks) for (const k of t.counters || []) {
+    const key = k.label.toLowerCase(), x = g.get(key) || { label: k.label, count: 0, target: 0, today: 0 };
+    x.count += k.count; x.target += k.target; x.today += periodCount(k, null, dayStart()); g.set(key, x);
+  }
+  if (!g.size) return '';
+  return `<div class="section-h"><h2>Compteurs</h2><span class="mono">Tout l'espace</span></div>
+  <div class="cls-rows">${[...g.values()].map(x => `<div class="cls-row" style="grid-template-columns:200px minmax(0,1fr) 140px"><span class="tag">${esc(x.label)}</span><div class="bar"><i style="width:${x.target ? Math.min(100, Math.round(100 * x.count / x.target)) : 0}%"></i></div><span class="mono">${x.count}${x.target ? '/' + x.target : ''} · +${x.today} auj.</span></div>`).join('')}</div>`;
 }
 
 function feed(items) {
@@ -273,8 +318,8 @@ function card(t) {
   return `<button class="card ${isLate(t) ? 'late' : ''}" draggable="true" data-id="${esc(t.id)}">
     <div class="top">${ctag(c)}<span class="num">#${t.num}</span></div>
     <h3>${esc(t.title)}</h3>
-    <div class="foot"><span class="tag">${isLate(t) ? '<span style="color:var(--orange)">Retard · </span>' : ''}${esc(fmtRange(t))}${cl.length ? ` · ${cl.filter(x => x.done).length}/${cl.length}` : ''}${t.commits && t.commits.length ? ` · ${t.commits.length} commit${t.commits.length > 1 ? 's' : ''}` : ''}</span>${pr}<span class="avs">${ms.map(av).join('')}</span></div>
-    ${cl.length ? `<div class="mini"><i style="width:${prog(t)}%"></i></div>` : ''}
+    <div class="foot"><span class="tag">${isLate(t) ? '<span style="color:var(--orange)">Retard · </span>' : ''}${esc(fmtRange(t))}${cl.length ? ` · ${cl.filter(x => x.done).length}/${cl.length}` : ''}${(t.counters || []).map(k => ' · ' + esc(ctrTotal(k))).join('')}${t.commits && t.commits.length ? ` · ${t.commits.length} commit${t.commits.length > 1 ? 's' : ''}` : ''}</span>${pr}<span class="avs">${ms.map(av).join('')}</span></div>
+    ${cl.length || (t.counters || []).some(k => k.target) ? `<div class="mini"><i style="width:${prog(t)}%"></i></div>` : ''}
   </button>`;
 }
 
@@ -283,7 +328,8 @@ function mineItem(t, actions = true) {
   const free = !t.assignees.length;
   return `<div class="mine-item ${isLate(t) ? 'late' : ''}">
     <div><h3 data-id="${esc(t.id)}">${esc(t.title)} <span class="num">#${t.num}</span></h3>
-      <div class="meta">${ctag(cls(t.classId))}<span class="tag">${esc(COLS.find(c => c[0] === t.status)[1])}</span><span class="tag">${esc(fmtRange(t))}${isLate(t) ? ' · <span style="color:var(--orange)">en retard</span>' : ''}</span><span class="tag">${prog(t)}%</span></div></div>
+      <div class="meta">${ctag(cls(t.classId))}<span class="tag">${esc(COLS.find(c => c[0] === t.status)[1])}</span><span class="tag">${esc(fmtRange(t))}${isLate(t) ? ' · <span style="color:var(--orange)">en retard</span>' : ''}</span><span class="tag">${prog(t)}%</span></div>
+      ${(t.counters || []).map(k => ctrLine(t, k, actions && t.status !== 'done')).join('')}</div>
     ${actions ? `<div class="acts">${free ? `<button class="btn sm sage" data-take="${esc(t.id)}">Je prends</button>` : ''}${next && !free ? `<button class="btn sm" data-move="${esc(t.id)}" data-to="${next[0]}">${next[1]}</button>` : ''}</div>` : `<div class="avs">${t.assignees.map(mem).filter(Boolean).map(av).join('')}</div>`}
   </div>`;
 }
@@ -296,8 +342,12 @@ function vMoi() {
   const mine = sort(S.tasks.filter(t => t.assignees.includes(m.id) && t.status !== 'done'));
   const free = sort(S.tasks.filter(t => !t.assignees.length && t.status !== 'done' && (!cs.length || cs.some(c => c.id === t.classId))));
   const done = S.tasks.filter(t => t.assignees.includes(m.id) && t.status === 'done');
+  const goals = mine.flatMap(t => (t.counters || []).filter(k => k.per).map(k => [t, k, periodCount(k, k.solo ? m.id : null)]));
   return `<div class="mine-head"><div><p class="mono" style="margin-bottom:8px">Ordre de mission · ${esc(m.name)}</p><h1>${cs.length > 1 ? 'Classes' : 'Classe'} <em>${cs.length ? cs.map(c => esc(c.name)).join(' & ') : 'non définie'}</em></h1></div>
     <button class="btn" data-newtask="1">+ Nouvelle tâche</button></div>
+  ${goals.length ? `<div class="section-h"><h2>Objectifs en cours</h2><span class="mono">${goals.filter(g => g[2] >= g[1].goal).length}/${goals.length} atteints</span></div>
+  <div class="mine-list">${goals.map(([t, k, n]) => `<div class="mine-item ${n >= k.goal ? 'ok' : ''}"><div><h3 data-id="${esc(t.id)}">${n}/${k.goal} ${esc(k.label)} ${esc(PER_FR[k.per])} <span class="num">#${t.num}</span></h3>
+    <div class="meta"><span class="tag">${esc(t.title)}</span><span class="tag">${k.solo ? 'Objectif perso' : 'Objectif d\'équipe'}</span><span class="tag">Total ${esc(ctrTotal(k))}</span></div></div><div class="acts">${ctrBtns(t, k)}</div></div>`).join('')}</div>` : ''}
   <div class="section-h"><h2>Mes tâches</h2><span class="mono">${mine.length} active${mine.length > 1 ? 's' : ''}</span></div>
   ${mine.length ? `<div class="mine-list">${mine.map(t => mineItem(t)).join('')}</div>` : '<div class="empty">Rien d\'assigné. Prends une tâche disponible ci-dessous.</div>'}
   <div class="section-h"><h2>Disponibles${cs.length ? (cs.length > 1 ? ' dans tes classes' : ' en ' + esc(cs[0].name)) : ''}</h2><span class="mono">${free.length} libre${free.length > 1 ? 's' : ''}</span></div>
@@ -435,8 +485,10 @@ function confirmBtn(b, label, fn) { if (b.dataset.sure) return fn(); b.dataset.s
 function taskForm(t, preset = {}) {
   const days = P().days, m = mem(me());
   const d0 = Math.min(Math.max(today(), 1), days);
-  const v = t || { title: '', classId: preset.classId || fClass || mClassIds(m)[0] || '', assignees: preset.assignees || [], status: 'todo', prio: 'normale', startDay: d0, endDay: d0, checklist: [], notes: '' };
+  const v = t || { title: '', classId: preset.classId || fClass || mClassIds(m)[0] || '', assignees: preset.assignees || [], status: 'todo', prio: 'normale', startDay: d0, endDay: d0, checklist: [], counters: [], notes: '' };
   let cl = (v.checklist || []).map(x => ({ ...x }));
+  const ctrs = (v.counters || []).map(({ id, label, target, goal, per, solo }) => ({ id, label, target, goal, per, solo }));
+  const labels = [...new Set(S.tasks.flatMap(x => (x.counters || []).map(k => k.label)))];
   const sel = new Set(v.assignees);
   const minD = dayToInput(1), maxD = dayToInput(days);
   const commits = t ? (t.commits || []).map(sha => S.commits.find(c => c.sha === sha)).filter(Boolean) : [];
@@ -452,6 +504,8 @@ function taskForm(t, preset = {}) {
     <div><label for="tEnd">Fin <span id="tEndJ" class="opt"></span></label><input id="tEnd" type="date" min="${minD}" max="${maxD}" value="${dayToInput(v.endDay)}" required></div></div>
     <label>Sous-tâches · la progression se calcule dessus</label><div id="tCl"></div>
     <div class="rowf"><input id="tClNew" placeholder="Ajouter une étape…" maxlength="160"><button type="button" class="ghost" id="tClAdd">Ajouter</button></div>
+    <label>Compteurs <span class="opt">(total visé, et rythme par jour ou semaine)</span></label><div id="tCtr" class="edit-list"></div>
+    <div class="rowf"><input id="tCtrNew" list="tCtrList" placeholder="Ex. Fiches PNJ, Lieux, Rencontres…" maxlength="40"><datalist id="tCtrList">${labels.map(l => `<option value="${esc(l)}">`).join('')}</datalist><button type="button" class="ghost" id="tCtrAdd">Ajouter</button></div>
     <label for="tNotes">Notes</label><textarea id="tNotes" maxlength="4000">${esc(v.notes)}</textarea>
     ${commits.length ? `<label>Commits liés</label><ul class="commits">${commits.map(c => `<li>${safeUrl(c.url) ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.sha.slice(0, 7))}</a>` : esc(c.sha.slice(0, 7))}<span><b>${esc(c.author)}</b> · ${esc(c.msg.split('\n')[0])}</span></li>`).join('')}</ul>` : ''}
     ${filesSection(t)}
@@ -465,7 +519,29 @@ function taskForm(t, preset = {}) {
   };
   const drawCl = () => { $('tCl').innerHTML = cl.map((x, i) => `<div class="cl ${x.done ? 'done' : ''}"><input type="checkbox" data-ci="${i}" ${x.done ? 'checked' : ''} aria-label="Fait"><span>${esc(x.t)}</span><button type="button" data-cr="${i}" aria-label="Retirer">×</button></div>`).join(''); };
   const drawJ = () => { $('tStartJ').textContent = '· J' + inputToDay($('tStart').value); $('tEndJ').textContent = '· J' + inputToDay($('tEnd').value); };
-  drawWho(); drawCl(); drawJ();
+  const drawCtr = () => {
+    $('tCtr').innerHTML = ctrs.map((k, i) => { const live = t && t.counters && t.counters.find(x => x.id === k.id);
+      return `<div class="ctr-edit"><div class="rowf"><input data-kl="${i}" value="${esc(k.label)}" maxlength="40" aria-label="Libellé">
+      <input type="number" data-kt="${i}" min="0" max="100000" value="${k.target || ''}" placeholder="Total" aria-label="Total visé" style="width:90px">
+      <input type="number" data-kg="${i}" min="1" max="10000" value="${k.goal || ''}" placeholder="Rythme" aria-label="Objectif par période" style="width:90px">
+      <select data-kp="${i}" aria-label="Période" style="width:150px"><option value="jour"${k.per !== 'semaine' ? ' selected' : ''}>par jour</option><option value="semaine"${k.per === 'semaine' ? ' selected' : ''}>par semaine</option></select>
+      <button type="button" class="ghost sm" data-kr="${i}" aria-label="Retirer">×</button></div>
+      <div class="rowf"><label class="inline"><input type="checkbox" data-ks="${i}"${k.solo ? ' checked' : ''}> Rythme par membre</label>${live ? `<span class="tag" data-live="${esc(t.id)}:${esc(k.id)}"></span><span class="acts">${ctrBtns(t, live)}</span>` : ''}</div></div>`; }).join('');
+    liveCounters();
+  };
+  drawWho(); drawCl(); drawJ(); drawCtr();
+  $('tCtr').oninput = $('tCtr').onchange = e => { const d = e.target.dataset;
+    if (d.kl) ctrs[d.kl].label = e.target.value; if (d.kt) ctrs[d.kt].target = +e.target.value || 0;
+    if (d.kg) ctrs[d.kg].goal = +e.target.value || 0; if (d.kp) ctrs[d.kp].per = e.target.value; if (d.ks) ctrs[d.ks].solo = e.target.checked; };
+  $('tCtr').onclick = e => { const r = e.target.dataset.kr; if (r !== undefined) { ctrs.splice(+r, 1); drawCtr(); } };
+  // Un libellé déjà utilisé reprend les réglages du compteur existant
+  const addCtr = () => {
+    const x = $('tCtrNew').value.trim(); if (!x) return;
+    const ex = S.tasks.flatMap(y => y.counters || []).find(k => k.label.toLowerCase() === x.toLowerCase());
+    ctrs.push(ex ? { id: rid(), label: ex.label, target: ex.target, goal: ex.goal, per: ex.per, solo: ex.solo } : { id: rid(), label: x, target: 0, goal: 0, per: 'jour', solo: false });
+    $('tCtrNew').value = ''; drawCtr();
+  };
+  $('tCtrAdd').onclick = addCtr; $('tCtrNew').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addCtr(); } };
   $('tClass').onchange = drawWho;
   $('tWho').onclick = e => { const b = e.target.closest('[data-who]'); if (!b) return; const i = b.dataset.who; sel.has(i) ? sel.delete(i) : sel.add(i); b.setAttribute('aria-pressed', sel.has(i)); };
   $('tCl').onclick = e => { const r = e.target.dataset.cr; if (r !== undefined) { cl.splice(+r, 1); drawCl(); } };
@@ -477,7 +553,8 @@ function taskForm(t, preset = {}) {
   $('fTask').onsubmit = e => {
     e.preventDefault();
     const sd = inputToDay($('tStart').value), ed = Math.max(sd, inputToDay($('tEnd').value));
-    const item = { id: t ? t.id : rid(), title: $('tTitle').value.trim(), classId: $('tClass').value, prio: $('tPrio').value, assignees: [...sel], status: $('tStatus').value, startDay: sd, endDay: ed, checklist: cl, notes: $('tNotes').value };
+    const item = { id: t ? t.id : rid(), title: $('tTitle').value.trim(), classId: $('tClass').value, prio: $('tPrio').value, assignees: [...sel], status: $('tStatus').value, startDay: sd, endDay: ed, checklist: cl, notes: $('tNotes').value,
+      counters: ctrs.map(k => ({ ...k, label: k.label.trim(), per: k.goal ? k.per || 'jour' : '' })) };
     if (send({ op: 'task.put', item, prevStatus: t ? t.status : null })) close();
   };
   if (t) $('tDel').onclick = ev => confirmBtn(ev.target, 'Confirmer la suppression', () => { send({ op: 'task.del', id: t.id }); close(); });
@@ -570,6 +647,7 @@ document.addEventListener('click', e => {
   if (ds.iam) { setMe(ds.iam); close(); return render(); }
   if (b.id === 'meBtn' || ds.pickme) return pickMe();
   if (b.id === 'settingsBtn') return S && settingsForm();
+  if (ds.cadd) { if (!me()) return toast('Choisis ton profil d\'abord.'); send({ op: 'counter.add', taskId: ds.cadd, counterId: ds.cid, n: +ds.n }); return; }
   if (ds.newtask) return taskForm(null);
   if (ds.newmember) return memberForm(null);
   if (ds.editmember) return memberForm(mem(ds.editmember));

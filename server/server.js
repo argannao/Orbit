@@ -60,6 +60,8 @@ const id = v => (typeof v === 'string' && /^[\w-]{1,40}$/.test(v) ? v : null);
 const color = v => (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v : '#c5dcc8');
 const repoUrl = v => { const m = String(v || '').trim().match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/); return m ? `https://github.com/${m[1]}/${m[2]}` : ''; };
 const discordUrl = v => (/^https:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(String(v || '').trim()) ? String(v).trim() : '');
+const PERIODS = ['jour', 'semaine'];
+const MAX_LOG = 1000;
 const isoDate = (v, d) => { const t = new Date(v); return isNaN(t) ? d : t.toISOString(); };
 
 function cleanProject(p, prev) {
@@ -80,6 +82,20 @@ function cleanProject(p, prev) {
     }),
   };
 }
+// Le client envoie la définition des compteurs ; le total et l'historique ne bougent que via counter.add
+function cleanCounters(list, prev) {
+  const old = new Map((prev || []).map(c => [c.id, c]));
+  return (Array.isArray(list) ? list : []).filter(c => c && typeof c === 'object').slice(0, 12).map(c => {
+    const o = old.get(id(c.id)), per = PERIODS.includes(c.per) ? c.per : '';
+    return {
+      id: o ? o.id : id(c.id) || crypto.randomUUID().slice(0, 8),
+      label: str(c.label, 40).trim() || 'Compteur',
+      target: int(c.target, 0, 100000, 0),
+      goal: per ? int(c.goal, 1, 10000, 1) : 0, per, solo: !!c.solo,
+      count: o ? o.count : 0, log: o ? o.log : [],
+    };
+  });
+}
 function cleanTask(st, t, prev) {
   const days = st.project.days;
   const startDay = int(t.startDay, 1, days, 1), endDay = int(t.endDay, startDay, days, startDay);
@@ -94,6 +110,7 @@ function cleanTask(st, t, prev) {
     prio: PRIOS.includes(t.prio) ? t.prio : 'normale',
     startDay, endDay,
     checklist: Array.isArray(t.checklist) ? t.checklist.slice(0, 60).map(c => ({ t: str(c && c.t, 160), done: !!(c && c.done) })).filter(c => c.t) : [],
+    counters: cleanCounters(t.counters, prev && prev.counters),
     commits: prev ? prev.commits || [] : [],
     created: prev ? prev.created : Date.now(),
     updated: Date.now(),
@@ -195,6 +212,15 @@ function apply(st, op, actor) {
         log(st, 'status', `${who} a passé #${t.num} ${t.title} en « ${STATUS_FR[t.status]} »`, { num: t.num, status: t.status });
         if (t.status === 'done' || t.status === 'review') discord(st, `**${who}** a passé **#${t.num} ${t.title}** en *${STATUS_FR[t.status]}*`);
       }
+      return true;
+    }
+    case 'counter.add': {
+      const t = st.tasks.find(x => x.id === op.taskId), c = t && (t.counters || []).find(x => x.id === op.counterId);
+      const n = Math.max(int(op.n, -100, 100, 0), c ? -c.count : 0);
+      if (!c || !n) return false;
+      c.count += n;
+      c.log.push({ ts: Date.now(), by: st.members.some(m => m.id === actor) ? actor : '', n });
+      if (c.log.length > MAX_LOG) c.log.splice(0, c.log.length - MAX_LOG);
       return true;
     }
     case 'task.del': {

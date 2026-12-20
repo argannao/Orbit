@@ -335,3 +335,9 @@ a.btn,a.ghost{text-decoration:none;display:inline-flex;align-items:center}
 .waiting{display:flex;align-items:center;gap:10px;color:var(--mute);font-size:14px}
 .waiting i{width:10px;height:10px;border-radius:50%;background:var(--orange);animation:blink 1.2s infinite}
 .gh-status a{color:var(--sage)}
+.ctr{display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap}
+.ctr .acts,.ctr-edit .acts{display:flex;gap:6px;margin-left:auto}
+.ctr-edit{border:1px solid var(--line);border-radius:var(--r);padding:8px;display:grid;gap:8px}
+.ctr-edit .inline{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:13px;color:var(--mute)}
+.mine-item.ok{border-color:var(--sage)}
+.ctr-edit .inline input{width:auto;min-height:0}
